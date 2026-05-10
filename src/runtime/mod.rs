@@ -45,6 +45,14 @@ pub(crate) fn is_heap_type_tag(tag: i8) -> bool {
     tag >= TYPE_STR
 }
 
+/// Print a runtime error and abort. Use this from `extern "C"` runtime
+/// functions instead of `panic!`, since unwinding across the FFI boundary
+/// (and through JIT-emitted code) is undefined behaviour.
+pub(crate) fn runtime_error(msg: &str) -> ! {
+    eprintln!("Runtime error: {}", msg);
+    std::process::exit(1);
+}
+
 /// Retain a heap-allocated value based on its type tag.
 pub(crate) unsafe fn retain_heap_value(val: i64, type_tag: i8) {
     match type_tag {

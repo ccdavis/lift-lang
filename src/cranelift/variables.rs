@@ -70,7 +70,15 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 ));
             }
 
-            // Release old value before rebinding (if heap type and owned)
+            // ORDER MATTERS: retain new BEFORE releasing old. If `value` aliases
+            // the same slot (e.g. `let x = x;` after pre-allocation, or via
+            // shadowing), releasing first could free the only allocation, then
+            // the retain would write to freed memory.
+            if matches!(value, Expr::Variable { .. }) && is_heap_type(&lift_type) {
+                Self::emit_retain(builder, val, &lift_type, runtime_funcs)?;
+            }
+
+            // Release old value (if heap type and we own it)
             if !existing_var_info.is_param {
                 if let Some(ref lt) = existing_var_info.lift_type {
                     if is_heap_type(lt) {
@@ -82,11 +90,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                         Self::emit_release(builder, old_val, lt, runtime_funcs)?;
                     }
                 }
-            }
-
-            // If new value comes from a variable, retain it (shared ownership)
-            if matches!(value, Expr::Variable { .. }) && is_heap_type(&lift_type) {
-                Self::emit_retain(builder, val, &lift_type, runtime_funcs)?;
             }
 
             builder.ins().stack_store(val, existing_var_info.slot, 0);
@@ -181,7 +184,15 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             .ok_or_else(|| format!("Undefined variable: {}", name))?
             .clone();
 
-        // Release old value before overwriting (if heap type and owned)
+        // ORDER MATTERS: retain new BEFORE releasing old, so `x := x` for a
+        // heap-typed variable doesn't free the allocation we then write to.
+        if let Some(ref lt) = var_info.lift_type {
+            if matches!(value, Expr::Variable { .. }) && is_heap_type(lt) {
+                Self::emit_retain(builder, val, lt, runtime_funcs)?;
+            }
+        }
+
+        // Release old value (if heap type and owned)
         if !var_info.is_param {
             if let Some(ref lt) = var_info.lift_type {
                 if is_heap_type(lt) {
@@ -191,13 +202,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                             .stack_load(var_info.cranelift_type, var_info.slot, 0);
                     Self::emit_release(builder, old_val, lt, runtime_funcs)?;
                 }
-            }
-        }
-
-        // If new value comes from a variable, retain it
-        if let Some(ref lt) = var_info.lift_type {
-            if matches!(value, Expr::Variable { .. }) && is_heap_type(lt) {
-                Self::emit_retain(builder, val, lt, runtime_funcs)?;
             }
         }
 

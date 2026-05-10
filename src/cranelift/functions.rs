@@ -956,6 +956,23 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         // Call the function
         let inst = builder.ins().call(*func_ref, &arg_values);
 
+        // Release owned-temp heap args after the call. Convention: callee
+        // borrows args; caller must release any owned temporaries it produced.
+        // Variable args are owned by the caller's scope and stay alive there.
+        for (i, param_name) in param_names.iter().enumerate() {
+            let arg = args.iter().find(|a| &a.name == param_name).unwrap();
+            if Self::is_owned_temporary(&arg.value) {
+                if let Some(arg_type) =
+                    crate::semantic::determine_type_with_symbols(&arg.value, symbols, 0)
+                {
+                    let resolved = Self::resolve_type_alias(&arg_type, symbols);
+                    if crate::compile_types::is_heap_type(&resolved) {
+                        Self::emit_release(builder, arg_values[i], &resolved, runtime_funcs)?;
+                    }
+                }
+            }
+        }
+
         // Get return value (if any)
         let results = builder.inst_results(inst);
         if results.is_empty() {
@@ -1151,6 +1168,28 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             };
 
             let inst = builder.ins().call(*func_ref, &arg_vals);
+
+            // Release owned-temp receiver and heap args (caller-owned-temp
+            // convention; user methods borrow their inputs).
+            if is_heap_type(&receiver_type) && Self::is_owned_temporary(receiver) {
+                Self::emit_release(builder, receiver_val, &receiver_type, runtime_funcs)?;
+            }
+            for (i, arg) in args.iter().enumerate() {
+                if Self::is_owned_temporary(&arg.value) {
+                    if let Some(arg_type) = determine_type_with_symbols(&arg.value, symbols, 0) {
+                        let resolved = Self::resolve_type_alias(&arg_type, symbols);
+                        if is_heap_type(&resolved) {
+                            Self::emit_release(
+                                builder,
+                                arg_vals[i + 1],
+                                &resolved,
+                                runtime_funcs,
+                            )?;
+                        }
+                    }
+                }
+            }
+
             let results = builder.inst_results(inst);
             if results.is_empty() {
                 Ok(None)

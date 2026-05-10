@@ -112,7 +112,7 @@ pub unsafe extern "C" fn lift_list_first(list: *const LiftList) -> i64 {
     }
     let list_ref = &*list;
     if list_ref.elements.is_empty() {
-        panic!("Cannot get first element of empty list");
+        super::runtime_error("first() called on empty list");
     }
     let val = list_ref.elements[0];
     // Retain heap elements so the caller owns a reference
@@ -129,7 +129,7 @@ pub unsafe extern "C" fn lift_list_last(list: *const LiftList) -> i64 {
     }
     let list_ref = &*list;
     if list_ref.elements.is_empty() {
-        panic!("Cannot get last element of empty list");
+        super::runtime_error("last() called on empty list");
     }
     let val = list_ref.elements[list_ref.elements.len() - 1];
     // Retain heap elements so the caller owns a reference

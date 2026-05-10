@@ -1,0 +1,6 @@
+// Regression: first() on an empty list must produce a clean runtime error,
+// not a panic across the FFI boundary (UB). Filename contains "error" so
+// validate_compiler.sh skips comparing exit codes / stdout.
+let xs: List of Int = [];
+output(xs.first());
+0

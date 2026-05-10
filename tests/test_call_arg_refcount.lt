@@ -1,0 +1,34 @@
+// Regression: heap-typed owned-temp args passed to user functions / methods
+// must be released by the caller. Previously they leaked.
+// Use valgrind (scripts/valgrind_check.sh) to confirm zero "definitely lost"
+// bytes; this test also checks the call still produces correct output.
+
+function take_str(s: Str): Int {
+    len(s)
+};
+
+function take_list(xs: List of Int): Int {
+    len(xs)
+};
+
+function take_str_return(s: Str): Str {
+    s + '!'
+};
+
+function Str.shout(): Str {
+    self + '!!'
+};
+
+function apply_to_str(f: Fn(Str): Str, s: Str): Str {
+    f(s: s)
+};
+
+let exclaim = Lambda (s: Str): Str { s + '!' };
+
+output(take_str(s: 'hello' + ' world'));
+output(take_list(xs: [1, 2, 3]));
+output(take_str_return(s: 'hi' + 'there'));
+output(('hello' + ' there').shout());
+output(apply_to_str(f: exclaim, s: 'hi' + 'world'));
+
+0
