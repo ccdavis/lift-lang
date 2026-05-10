@@ -2,10 +2,11 @@
 
 use super::types::VarInfo;
 use super::CodeGenerator;
+use crate::compile_types::is_heap_type;
 use crate::symboltable::SymbolTable;
-use crate::syntax::Expr;
+use crate::syntax::{DataType, Expr};
 use cranelift::prelude::*;
-use cranelift_codegen::ir::FuncRef;
+use cranelift_codegen::ir::{FuncRef, Type};
 use cranelift_module::Module;
 use std::collections::HashMap;
 
@@ -45,6 +46,120 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 self.collect_function_definitions(value, functions);
             }
             _ => {} // Other expressions don't contain function definitions
+        }
+    }
+
+    /// Walk the function body, find every heap-typed `let` binding, allocate
+    /// its stack slot in the entry block, zero-initialize it, and pre-register
+    /// it in `variables`.
+    ///
+    /// Why: in straight-line code compile_let's "new variable" path skips the
+    /// release-old step. That's fine the first time the let runs, but inside a
+    /// while/recursion-driven loop the let's IR runs many times and each
+    /// repeat overwrites the slot without releasing the previous heap value —
+    /// every iteration's allocation leaks. Pre-allocating and zero-initing
+    /// forces compile_let into its rebind path, which does load-release-store
+    /// and (because the slot starts at NULL) safely no-ops on the very first
+    /// iteration.
+    ///
+    /// Detecting "is this let in a loop?" without analyzing control flow would
+    /// duplicate scope tracking we don't have, so we just promote *every*
+    /// heap let. The cost is a single i64 store at function entry per heap
+    /// let — negligible.
+    pub(super) fn pre_allocate_heap_let_slots(
+        builder: &mut FunctionBuilder,
+        body: &Expr,
+        symbols: &SymbolTable,
+        variables: &mut HashMap<String, VarInfo>,
+        pointer_type: Type,
+    ) {
+        Self::collect_heap_lets(body, symbols, variables, builder, pointer_type);
+    }
+
+    fn collect_heap_lets(
+        expr: &Expr,
+        symbols: &SymbolTable,
+        variables: &mut HashMap<String, VarInfo>,
+        builder: &mut FunctionBuilder,
+        pointer_type: Type,
+    ) {
+        match expr {
+            Expr::Let {
+                var_name,
+                data_type,
+                value,
+                ..
+            } => {
+                // Recurse into the value first (in case it contains nested lets,
+                // e.g. `let outer = if cond { let inner = [...]; inner } ...`).
+                Self::collect_heap_lets(value, symbols, variables, builder, pointer_type);
+
+                // Determine the declared/inferred type. If we can't, skip — the
+                // main compile_let path will deal with it (or error).
+                let raw_type = if !matches!(data_type, DataType::Unsolved) {
+                    data_type.clone()
+                } else if let Some(t) =
+                    crate::semantic::determine_type_with_symbols(value, symbols, 0)
+                {
+                    t
+                } else {
+                    return;
+                };
+                let lift_type = Self::resolve_type_alias(&raw_type, symbols);
+
+                if !is_heap_type(&lift_type) {
+                    return;
+                }
+
+                // Don't shadow an existing entry (e.g. if we already pre-allocated
+                // this name from an earlier sibling branch). The first one wins
+                // and compile_let will hit the rebind path either way.
+                if variables.contains_key(var_name) {
+                    return;
+                }
+
+                let cranelift_type = Self::data_type_to_cranelift_type(&lift_type, pointer_type);
+                let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    0,
+                ));
+                // Zero-init so the very first release sees a NULL pointer (no-op).
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(zero, slot, 0);
+
+                variables.insert(
+                    var_name.clone(),
+                    VarInfo {
+                        slot,
+                        cranelift_type,
+                        lift_type: Some(lift_type),
+                        is_param: false,
+                    },
+                );
+            }
+            Expr::Block { body, .. } | Expr::Program { body, .. } => {
+                for e in body {
+                    Self::collect_heap_lets(e, symbols, variables, builder, pointer_type);
+                }
+            }
+            Expr::If {
+                cond,
+                then,
+                final_else,
+            } => {
+                Self::collect_heap_lets(cond, symbols, variables, builder, pointer_type);
+                Self::collect_heap_lets(then, symbols, variables, builder, pointer_type);
+                Self::collect_heap_lets(final_else, symbols, variables, builder, pointer_type);
+            }
+            Expr::While { cond, body } => {
+                Self::collect_heap_lets(cond, symbols, variables, builder, pointer_type);
+                Self::collect_heap_lets(body, symbols, variables, builder, pointer_type);
+            }
+            Expr::Assign { value, .. } => {
+                Self::collect_heap_lets(value, symbols, variables, builder, pointer_type);
+            }
+            _ => {}
         }
     }
 
@@ -154,6 +269,22 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                     );
                 }
             }
+
+            // Pre-allocate stack slots for every heap-typed `let` binding in the
+            // body and zero-initialize them. This ensures that when the let is
+            // re-executed (e.g. inside a while loop), compile_let hits the
+            // rebind path — load → release → store — and the first iteration's
+            // release sees NULL (a no-op for all our heap release functions),
+            // not uninitialized garbage. Without this, every iteration's
+            // previous heap value leaked, since let-in-loop emits its IR once
+            // but runs N times.
+            Self::pre_allocate_heap_let_slots(
+                &mut builder,
+                &function.body,
+                symbols,
+                &mut variables,
+                pointer_type,
+            );
 
             // Compile function body
             let result = Self::compile_expr_static(

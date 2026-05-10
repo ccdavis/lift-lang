@@ -98,6 +98,18 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 user_func_refs.insert(name.clone(), func_ref);
             }
 
+            // Pre-allocate stack slots for heap-typed `let` bindings so that
+            // re-execution inside loops releases the previous value. Same
+            // reason as in compile_user_function. See pre_allocate_heap_let_slots.
+            let pointer_type = self.module.target_config().pointer_type();
+            Self::pre_allocate_heap_let_slots(
+                &mut builder,
+                expr,
+                symbols,
+                &mut self.variables,
+                pointer_type,
+            );
+
             // Compile the program expression with user function support
             let result = Self::compile_expr_static(
                 &mut builder,
