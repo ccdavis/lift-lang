@@ -22,6 +22,11 @@ pub struct CodeGenerator<'a, M: Module> {
 
     // User-defined function references: maps function names to FuncId
     pub(super) function_refs: HashMap<String, FuncId>,
+
+    // Anonymous-lambda map: lambda's `environment` scope ID → generated
+    // function name (e.g. `__lambda_0`). Populated in compile_program after
+    // walking the AST; consumed by Lambda-as-value compilation in Phase 3.
+    pub(super) anonymous_lambdas: HashMap<usize, String>,
 }
 
 impl<'a, M: Module> CodeGenerator<'a, M> {
@@ -35,6 +40,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             variables: HashMap::new(),
             runtime_funcs: HashMap::new(),
             function_refs: HashMap::new(),
+            anonymous_lambdas: HashMap::new(),
         }
     }
 
@@ -51,6 +57,27 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         // Compile each function definition
         for (fn_name, lambda_expr) in function_defs {
             self.compile_user_function(fn_name, lambda_expr, symbols)?;
+        }
+
+        // Phase 1+2 of HOF support: collect anonymous lambdas (e.g. lambdas
+        // passed as arguments or stored in lets), give each a generated name,
+        // and compile each as a regular function. Cloning into an owned Vec
+        // first so we don't double-borrow `self` (collect needs `&self`,
+        // compile_user_function needs `&mut self`).
+        let mut anon: Vec<(String, Expr, usize)> = Vec::new();
+        {
+            let mut tmp: Vec<(String, &Expr, usize)> = Vec::new();
+            let mut counter = 0usize;
+            self.collect_anonymous_lambdas(expr, &mut tmp, &mut counter);
+            for (name, lam, env) in tmp {
+                anon.push((name, lam.clone(), env));
+            }
+        }
+        for (name, _, env) in &anon {
+            self.anonymous_lambdas.insert(*env, name.clone());
+        }
+        for (name, lam, _env) in &anon {
+            self.compile_user_function(name, lam, symbols)?;
         }
 
         // Create a main function with signature: () -> i64
@@ -399,6 +426,23 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
 
             // Type definitions (compile-time only, return Unit)
             Expr::DefineType { .. } => Ok(None),
+
+            // A bare Lambda used as a value (passed as an argument, stored in
+            // a let, etc.). Phase 1+2 already compiled it as a regular
+            // function named `__lambda_env<N>` where N is the lambda's
+            // environment scope ID. Here we materialize a function pointer
+            // (i64) via Cranelift's `func_addr`, suitable for storing in an
+            // Fn-typed slot or passing as an argument.
+            Expr::Lambda { environment, .. } => {
+                let name = format!("__lambda_env{}", environment);
+                let func_ref = user_func_refs.get(&name).ok_or_else(|| {
+                    format!("Anonymous lambda not registered (expected name {})", name)
+                })?;
+                // We're compiling for x86_64 (the only supported target), so
+                // the pointer type is always I64.
+                let addr = builder.ins().func_addr(types::I64, *func_ref);
+                Ok(Some(addr))
+            }
 
             _ => Err(format!("Compilation not yet implemented for: {:?}", expr)),
         }

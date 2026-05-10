@@ -49,6 +49,110 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         }
     }
 
+    /// Walk the AST and collect every *anonymous* lambda — a Lambda
+    /// expression that isn't the immediate value of a `DefineFunction`. Each
+    /// gets a generated name (`__lambda_0`, `__lambda_1`, …); the caller
+    /// compiles them as ordinary functions and uses the assigned name to
+    /// look up the function pointer when the Lambda is used as a value.
+    pub(super) fn collect_anonymous_lambdas<'e>(
+        &self,
+        expr: &'e Expr,
+        lambdas: &mut Vec<(String, &'e Expr, usize)>,
+        counter: &mut usize,
+    ) {
+        match expr {
+            Expr::Lambda { environment, .. } => {
+                // Name by environment ID (unique per lambda) so use sites can
+                // derive the function name from `Expr::Lambda { environment }`
+                // without an extra map. Counter kept only for ordering stability.
+                let _ = *counter;
+                *counter += 1;
+                let name = format!("__lambda_env{}", *environment);
+                lambdas.push((name, expr, *environment));
+            }
+            // Skip the lambda that's the immediate value of a named function;
+            // those are collected by collect_function_definitions. Still
+            // recurse into the body to find lambdas nested inside.
+            Expr::DefineFunction { value, .. } => {
+                if let Expr::Lambda { value: func, .. } = value.as_ref() {
+                    self.collect_anonymous_lambdas(&func.body, lambdas, counter);
+                }
+            }
+            Expr::Program { body, .. } | Expr::Block { body, .. } => {
+                for e in body {
+                    self.collect_anonymous_lambdas(e, lambdas, counter);
+                }
+            }
+            Expr::If {
+                cond,
+                then,
+                final_else,
+            } => {
+                self.collect_anonymous_lambdas(cond, lambdas, counter);
+                self.collect_anonymous_lambdas(then, lambdas, counter);
+                self.collect_anonymous_lambdas(final_else, lambdas, counter);
+            }
+            Expr::While { cond, body } => {
+                self.collect_anonymous_lambdas(cond, lambdas, counter);
+                self.collect_anonymous_lambdas(body, lambdas, counter);
+            }
+            Expr::Let { value, .. } => {
+                self.collect_anonymous_lambdas(value, lambdas, counter);
+            }
+            Expr::Assign { value, .. } => {
+                self.collect_anonymous_lambdas(value, lambdas, counter);
+            }
+            Expr::Call { args, .. } => {
+                for arg in args {
+                    self.collect_anonymous_lambdas(&arg.value, lambdas, counter);
+                }
+            }
+            Expr::MethodCall { receiver, args, .. } => {
+                self.collect_anonymous_lambdas(receiver, lambdas, counter);
+                for arg in args {
+                    self.collect_anonymous_lambdas(&arg.value, lambdas, counter);
+                }
+            }
+            Expr::BinaryExpr { left, right, .. } => {
+                self.collect_anonymous_lambdas(left, lambdas, counter);
+                self.collect_anonymous_lambdas(right, lambdas, counter);
+            }
+            Expr::UnaryExpr { expr, .. } => {
+                self.collect_anonymous_lambdas(expr, lambdas, counter);
+            }
+            Expr::ListLiteral { data, .. } => {
+                for e in data {
+                    self.collect_anonymous_lambdas(e, lambdas, counter);
+                }
+            }
+            Expr::Index { expr, index } => {
+                self.collect_anonymous_lambdas(expr, lambdas, counter);
+                self.collect_anonymous_lambdas(index, lambdas, counter);
+            }
+            Expr::StructLiteral { fields, .. } => {
+                for (_, value) in fields {
+                    self.collect_anonymous_lambdas(value, lambdas, counter);
+                }
+            }
+            Expr::FieldAccess { expr, .. } => {
+                self.collect_anonymous_lambdas(expr, lambdas, counter);
+            }
+            Expr::FieldAssign { expr, value, .. } => {
+                self.collect_anonymous_lambdas(expr, lambdas, counter);
+                self.collect_anonymous_lambdas(value, lambdas, counter);
+            }
+            Expr::Output { data } => {
+                for e in data {
+                    self.collect_anonymous_lambdas(e, lambdas, counter);
+                }
+            }
+            Expr::Len { expr } => {
+                self.collect_anonymous_lambdas(expr, lambdas, counter);
+            }
+            _ => {} // Literals, variables, etc. don't contain lambdas
+        }
+    }
+
     /// Walk the function body, find every heap-typed `let` binding, allocate
     /// its stack slot in the entry block, zero-initialize it, and pre-register
     /// it in `variables`.
@@ -336,6 +440,85 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         Ok(())
     }
 
+    /// Indirect function call: load a function pointer from a variable
+    /// (typically a Fn-typed parameter) and emit `call_indirect` against a
+    /// signature derived from the Fn type. Args bind positionally — Fn
+    /// types don't carry parameter names.
+    fn compile_indirect_call(
+        builder: &mut FunctionBuilder,
+        fn_var_name: &str,
+        args: &[crate::syntax::KeywordArg],
+        param_types: &[DataType],
+        return_type: &DataType,
+        symbols: &SymbolTable,
+        runtime_funcs: &HashMap<String, FuncRef>,
+        user_func_refs: &HashMap<String, FuncRef>,
+        variables: &mut HashMap<String, VarInfo>,
+    ) -> Result<Option<Value>, String> {
+        if args.len() != param_types.len() {
+            return Err(format!(
+                "indirect call to {fn_var_name}: expected {} args, got {}",
+                param_types.len(),
+                args.len()
+            ));
+        }
+
+        // Load the function pointer from the variable's stack slot.
+        let var_info = variables
+            .get(fn_var_name)
+            .ok_or_else(|| format!("Indirect call: variable {fn_var_name} not found"))?;
+        let fn_ptr = builder
+            .ins()
+            .stack_load(var_info.cranelift_type, var_info.slot, 0);
+
+        // Build the Cranelift signature matching the Fn type. Pointer width
+        // is I64 on x86_64.
+        let mut sig = builder.func.dfg.signatures.iter().next().map(|(_, s)| s.clone())
+            .unwrap_or_else(|| {
+                cranelift::prelude::Signature::new(cranelift_codegen::isa::CallConv::SystemV)
+            });
+        sig.params.clear();
+        sig.returns.clear();
+        for pt in param_types {
+            let resolved = Self::resolve_type_alias(pt, symbols);
+            sig.params.push(AbiParam::new(
+                Self::data_type_to_cranelift_type(&resolved, types::I64),
+            ));
+        }
+        let resolved_ret = Self::resolve_type_alias(return_type, symbols);
+        if !matches!(resolved_ret, DataType::Unit) {
+            sig.returns.push(AbiParam::new(
+                Self::data_type_to_cranelift_type(&resolved_ret, types::I64),
+            ));
+        }
+        let sig_ref = builder.import_signature(sig);
+
+        // Compile each argument in declaration order.
+        let mut arg_values = Vec::with_capacity(args.len());
+        for arg in args {
+            let v = Self::compile_expr_static(
+                builder,
+                &arg.value,
+                symbols,
+                runtime_funcs,
+                user_func_refs,
+                variables,
+            )?
+            .ok_or_else(|| {
+                format!("indirect call to {fn_var_name}: argument is Unit (no value)")
+            })?;
+            arg_values.push(v);
+        }
+
+        let call = builder.ins().call_indirect(sig_ref, fn_ptr, &arg_values);
+        let results = builder.inst_results(call);
+        if results.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(results[0]))
+        }
+    }
+
     pub(super) fn compile_function_call(
         builder: &mut FunctionBuilder,
         fn_name: &str,
@@ -363,6 +546,29 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                     variables,
                 );
             }
+        }
+
+        // Indirect call: the symbol resolves to a value of `Fn(...): T` type
+        // (typically a parameter holding a lambda's function pointer). We
+        // load the pointer, build a Cranelift signature from the Fn type,
+        // and emit `call_indirect`. Args are bound positionally — Fn types
+        // carry no parameter names.
+        if let Some(DataType::Fn {
+            params: fn_params,
+            return_type,
+        }) = symbols.get_symbol_type(index)
+        {
+            return Self::compile_indirect_call(
+                builder,
+                fn_name,
+                args,
+                &fn_params,
+                &return_type,
+                symbols,
+                runtime_funcs,
+                user_func_refs,
+                variables,
+            );
         }
 
         // Regular function call - look up the function reference
