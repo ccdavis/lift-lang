@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Mandelbrot benchmark - iterative.
-Resolution: 200x100, max_iter: 500.
+Resolution: 1000x1000, max_iter: 500.
 Output format matches mandelbrot_bench.lt byte-for-byte:
-each row is "'<200 chars>' \\n", then a trailing "0\\n".
+each row is "'<WIDTH chars>' \\n", then a trailing "0\\n".
 """
 import sys
 
-WIDTH = 200
-HEIGHT = 100
+WIDTH = 1000
+HEIGHT = 1000
 MAX_ITER = 500
 
 
@@ -26,8 +26,8 @@ def in_mandelbrot(cx, cy, max_iter):
 
 
 def main():
-    x_min, x_max = -2.5, 1.0
-    y_min, y_max = -1.0, 1.0
+    x_min, x_max = -2.0, 1.0
+    y_min, y_max = -1.5, 1.5
     dx = (x_max - x_min) / WIDTH
     dy = (y_max - y_min) / HEIGHT
 

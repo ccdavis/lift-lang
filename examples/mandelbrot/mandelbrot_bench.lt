@@ -1,5 +1,5 @@
 // Mandelbrot benchmark - iterative
-// Resolution: 200x100, max_iter: 500
+// Resolution: 1000x1000, max_iter: 500
 // Matches mandelbrot_bench.{c,go,py} byte-for-byte.
 
 function in_mandelbrot(cx: Flt, cy: Flt, max_iter: Int): Bool {
@@ -27,17 +27,17 @@ function in_mandelbrot(cx: Flt, cy: Flt, max_iter: Int): Bool {
 };
 
 function visualize(): Int {
-    let width = 200;
-    let height = 100;
+    let width = 1000;
+    let height = 1000;
     let max_iter = 500;
 
-    let x_min = 0.0 - 2.5;
+    let x_min = 0.0 - 2.0;
     let x_max = 1.0;
-    let y_min = 0.0 - 1.0;
-    let y_max = 1.0;
+    let y_min = 0.0 - 1.5;
+    let y_max = 1.5;
 
-    let dx = (x_max - x_min) / 200.0;
-    let dy = (y_max - y_min) / 100.0;
+    let dx = (x_max - x_min) / 1000.0;
+    let dy = (y_max - y_min) / 1000.0;
 
     let var row = 0;
     while row < height {

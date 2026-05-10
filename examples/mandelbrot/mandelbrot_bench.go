@@ -1,7 +1,7 @@
 // Mandelbrot benchmark - iterative
-// Resolution: 200x100, max_iter: 500
+// Resolution: 1000x1000, max_iter: 500
 // Output format matches mandelbrot_bench.lt byte-for-byte:
-//   each row is "'<200 chars>' \n", then a trailing "0\n".
+//   each row is "'<width chars>' \n", then a trailing "0\n".
 package main
 
 import (
@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	width   = 200
-	height  = 100
+	width   = 1000
+	height  = 1000
 	maxIter = 500
 )
 
@@ -32,8 +32,8 @@ func inMandelbrot(cx, cy float64, maxIter int) bool {
 }
 
 func main() {
-	const xMin, xMax = -2.5, 1.0
-	const yMin, yMax = -1.0, 1.0
+	const xMin, xMax = -2.0, 1.0
+	const yMin, yMax = -1.5, 1.5
 	dx := (xMax - xMin) / width
 	dy := (yMax - yMin) / height
 

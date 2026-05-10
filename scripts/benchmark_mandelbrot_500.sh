@@ -1,5 +1,5 @@
 #!/bin/bash
-# Mandelbrot benchmark at 200x100, 500 iterations.
+# Mandelbrot benchmark at 1000x1000, 500 iterations.
 # Compares: C (gcc -O2/-O3), Go, Lift JIT, Lift Interpreter, Python 3.
 #
 # All implementations produce byte-identical output (verified before timing).
@@ -111,7 +111,7 @@ done
 # ---- Summary -----------------------------------------------------------------
 echo
 echo "==============================================="
-echo "Summary (200x100, 500 iter, min of $RUNS runs)"
+echo "Summary (1000x1000, 500 iter, min of $RUNS runs)"
 echo "==============================================="
 ref="${min_ms[1]}"  # C -O3 index
 printf "  %-15s %12s %12s\n" "Implementation" "Time (ms)" "vs C -O3"

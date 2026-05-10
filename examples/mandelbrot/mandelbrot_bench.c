@@ -1,13 +1,13 @@
 /* Mandelbrot benchmark - iterative
- * Resolution: 200x100, max_iter: 500
+ * Resolution: 1000x1000, max_iter: 500
  * Output format matches mandelbrot_bench.lt byte-for-byte:
- *   each row is "'<200 chars>' \n", then a trailing "0\n".
+ *   each row is "'<WIDTH chars>' \n", then a trailing "0\n".
  */
 #include <stdio.h>
 #include <stdbool.h>
 
-#define WIDTH    200
-#define HEIGHT   100
+#define WIDTH    1000
+#define HEIGHT   1000
 #define MAX_ITER 500
 
 static bool in_mandelbrot(double cx, double cy, int max_iter) {
@@ -26,8 +26,8 @@ static bool in_mandelbrot(double cx, double cy, int max_iter) {
 }
 
 int main(void) {
-    const double x_min = -2.5, x_max = 1.0;
-    const double y_min = -1.0, y_max = 1.0;
+    const double x_min = -2.0, x_max = 1.0;
+    const double y_min = -1.5, y_max = 1.5;
     const double dx = (x_max - x_min) / WIDTH;
     const double dy = (y_max - y_min) / HEIGHT;
 
