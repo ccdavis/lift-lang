@@ -1,42 +1,10 @@
-// Type mapping from Lift types to Cranelift types
+// Type predicates used by both the JIT codegen and the runtime to decide
+// which Lift types are heap-allocated and refcounted. Conversion of Lift
+// DataType to Cranelift IR `Type` lives in `cranelift::types`
+// (`data_type_to_cranelift_type`); the older free-standing version that
+// used to live here was unused.
 
 use crate::syntax::DataType;
-use cranelift::prelude::types;
-use cranelift::prelude::Type;
-
-/// Maps Lift DataType to Cranelift IR Type
-pub fn lift_type_to_cranelift(data_type: &DataType) -> Result<Type, String> {
-    match data_type {
-        DataType::Int => Ok(types::I64),
-        DataType::Flt => Ok(types::F64),
-        DataType::Bool => Ok(types::I8),
-
-        // Heap-allocated types are represented as pointers (I64)
-        DataType::Str => Ok(types::I64),
-        DataType::List { .. } => Ok(types::I64),
-        DataType::Map { .. } => Ok(types::I64),
-        DataType::Range { .. } => Ok(types::I64),
-
-        DataType::Optional(inner) => {
-            // For now, treat optional as pointer (nullable)
-            lift_type_to_cranelift(inner)
-        }
-
-        DataType::TypeRef(name) => {
-            // User-defined types should be resolved by type checker
-            Err(format!(
-                "TypeRef {} should be resolved before compilation",
-                name
-            ))
-        }
-
-        DataType::Unsolved => Err("Unsolved type should not reach compilation stage".to_string()),
-
-        DataType::Set(_) => Ok(types::I64),
-        DataType::Enum(_) => Ok(types::I64),
-        DataType::Struct(_) => Ok(types::I64),
-    }
-}
 
 /// Returns true if the type requires heap allocation
 pub fn is_heap_type(data_type: &DataType) -> bool {
@@ -49,12 +17,8 @@ pub fn is_heap_type(data_type: &DataType) -> bool {
             | DataType::Set(_)
             | DataType::Enum(_)
             | DataType::Struct(_)
+            | DataType::Fn { .. }
     )
-}
-
-/// Returns true if the type is a primitive value type
-pub fn is_value_type(data_type: &DataType) -> bool {
-    matches!(data_type, DataType::Int | DataType::Flt | DataType::Bool)
 }
 
 #[cfg(test)]
@@ -62,24 +26,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_primitive_types() {
-        assert_eq!(lift_type_to_cranelift(&DataType::Int).unwrap(), types::I64);
-        assert_eq!(lift_type_to_cranelift(&DataType::Flt).unwrap(), types::F64);
-        assert_eq!(lift_type_to_cranelift(&DataType::Bool).unwrap(), types::I8);
-    }
-
-    #[test]
     fn test_heap_types() {
-        assert_eq!(lift_type_to_cranelift(&DataType::Str).unwrap(), types::I64);
         assert!(is_heap_type(&DataType::Str));
-        assert!(!is_value_type(&DataType::Str));
+        assert!(is_heap_type(&DataType::Fn {
+            params: vec![],
+            return_type: Box::new(DataType::Int),
+        }));
     }
 
     #[test]
-    fn test_value_types() {
-        assert!(is_value_type(&DataType::Int));
-        assert!(is_value_type(&DataType::Flt));
-        assert!(is_value_type(&DataType::Bool));
+    fn test_non_heap_types() {
         assert!(!is_heap_type(&DataType::Int));
+        assert!(!is_heap_type(&DataType::Flt));
+        assert!(!is_heap_type(&DataType::Bool));
     }
 }

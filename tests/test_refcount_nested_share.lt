@@ -1,0 +1,7 @@
+function nested_leak(): Int {
+    let inner = [1, 2, 3];
+    let outer: List of List of Int = [inner, inner];
+    len(outer)
+};
+
+output(nested_leak());

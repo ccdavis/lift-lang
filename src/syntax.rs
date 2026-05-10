@@ -53,6 +53,9 @@ pub struct Param {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DataType {
     Unsolved,
+    /// The unit type (no useful value); used as the return type of functions
+    /// that return nothing, e.g. `Fn(Int): Unit`.
+    Unit,
     Optional(Box<DataType>),
     Range(Box<Expr>),
     Str,
@@ -68,8 +71,27 @@ pub enum DataType {
     },
     Set(Box<DataType>),
     Enum(Vec<String>),
-    Struct(Vec<Param>),
+    /// Boxed so the variant payload is one pointer instead of String + Vec<Param>
+    /// (~48 bytes). Without the box, this variant inflated `DataType` to 48 B
+    /// and `Expr` to 144 B (vs 32/112 before), and the interpreter — which
+    /// clones `Expr` constantly — got ~40% slower on heavy workloads.
+    Struct(Box<StructDef>),
     TypeRef(String), // Reference to a user-defined type
+    /// Function type: `Fn(ParamTypes): ReturnType`. The carrier for
+    /// higher-order functions — variables and parameters of this type hold a
+    /// lambda value (function pointer at runtime). Boxed via Vec/Box so the
+    /// variant stays small (16 bytes) and doesn't bloat the enum like Struct
+    /// previously did.
+    Fn {
+        params: Vec<DataType>,
+        return_type: Box<DataType>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructDef {
+    pub name: String,
+    pub fields: Vec<Param>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

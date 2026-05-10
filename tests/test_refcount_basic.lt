@@ -1,0 +1,17 @@
+// Basic refcount test - strings should be freed at scope exit
+let x = 'hello';
+let y = 'world';
+let z = x + ' ' + y;
+output(z);
+
+// List should be freed
+let nums = [1, 2, 3, 4, 5];
+output(nums);
+
+// Map should be freed
+let ages = #{'alice': 25, 'bob': 30};
+output(ages);
+
+// Range should be freed
+let r = 1..10;
+output(r)

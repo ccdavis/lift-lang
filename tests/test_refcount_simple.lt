@@ -1,0 +1,6 @@
+// Simple test: all values stored in variables, no temporaries
+let x = 'hello world';
+output(x);
+let n = [10, 20, 30];
+output(n);
+42

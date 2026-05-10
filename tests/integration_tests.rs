@@ -1,8 +1,6 @@
 // Integration tests for the Lift language
 // This file contains all integration tests moved from src/main.rs
 
-use lift_lang::interpreter::InterpreterResult;
-use lift_lang::semantic;
 use lift_lang::symboltable::SymbolTable;
 use lift_lang::syntax::*;
 use std::fs;
@@ -15,20 +13,6 @@ use lift_lang::grammar;
 pub fn make_literal_int(v: i64) -> Box<Expr> {
     let l = LiteralData::from(v);
     Box::new(Expr::Literal(l))
-}
-
-fn check_value(s: &InterpreterResult, value: LiteralData) -> bool {
-    if let Ok(ref e) = s {
-        return e.has_value(&value);
-    }
-    false
-}
-
-fn extract_value(r: InterpreterResult) -> LiteralData {
-    if let Ok(Expr::Literal(l)) = r {
-        return l;
-    }
-    panic!("Must pass an interpreter result that holds a literal data value.");
 }
 
 // Helper function for integration tests
@@ -726,10 +710,17 @@ fn test_lt_file_mandelbrot_computed() {
 
 #[test]
 fn test_lt_file_recursion_depth() {
-    // Test that recursion works for reasonable depths
-    let result = run_lift_file("tests/test_recursion_depth.lt").unwrap();
-    // Should return 0 after counting down from 30
-    assert_eq!(result, Expr::Literal(LiteralData::Int(0)));
+    // Run on a thread with a larger stack to support deep recursion
+    // (Expr contains Rc so isn't Send - compare as string inside the thread)
+    let builder = std::thread::Builder::new().stack_size(64 * 1024 * 1024);
+    let handle = builder
+        .spawn(|| {
+            let result = run_lift_file("tests/test_recursion_depth.lt").unwrap();
+            // Should return 0 after counting down from 30
+            assert_eq!(result, Expr::Literal(LiteralData::Int(0)));
+        })
+        .unwrap();
+    handle.join().unwrap();
 }
 
 #[test]

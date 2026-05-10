@@ -1,0 +1,11 @@
+// HOF interpreter test: lambda passed as a value, called indirectly
+function apply(x: Int, f: Fn(Int): Int): Int {
+    f(n: x)
+};
+
+function apply_twice(x: Int, f: Fn(Int): Int): Int {
+    f(n: f(n: x))
+};
+
+output(apply(x: 5, f: Lambda (n: Int): Int { n * 2 }));
+output(apply_twice(x: 3, f: Lambda (n: Int): Int { n + 10 }))

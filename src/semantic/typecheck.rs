@@ -1,7 +1,7 @@
 // Type Checking Module
 // Main dispatcher for type checking expressions
 
-use crate::semantic::{determine_type_with_symbols, resolve_type, CompileError};
+use crate::semantic::{determine_type_with_symbols, resolve_type, types_compatible, CompileError};
 use crate::symboltable::SymbolTable;
 use crate::syntax::{DataType, Expr, KeyData, LiteralData, Operator};
 
@@ -333,7 +333,8 @@ pub fn typecheck(
 
             // 4. Verify it's a struct and get field type
             let field_type = match resolved_type {
-                DataType::Struct(params) => params
+                DataType::Struct(def) => def
+                    .fields
                     .iter()
                     .find(|p| p.name == *field_name)
                     .map(|p| p.data_type.clone())
@@ -503,6 +504,48 @@ pub fn typecheck(
             index,
             args,
         } => {
+            // Indirect call: the symbol resolves to a value of `Fn(...): T` type
+            // (typically a parameter), not to a DefineFunction/Lambda. Validate
+            // arg count and types against the Fn type's signature; positional
+            // matching, since Fn types don't carry parameter names.
+            if let Some(DataType::Fn {
+                params: fn_params,
+                return_type,
+            }) = symbols.get_symbol_type(index)
+            {
+                if args.len() != fn_params.len() {
+                    return Err(CompileError::typecheck(
+                        &format!(
+                            "Function {} (Fn type) expects {} arguments, got {}",
+                            fn_name,
+                            fn_params.len(),
+                            args.len()
+                        ),
+                        (0, 0),
+                    ));
+                }
+                for (i, arg) in args.iter().enumerate() {
+                    let arg_type = typecheck(&arg.value, symbols, _current_scope_id)?;
+                    let expected = &fn_params[i];
+                    if !matches!(expected, DataType::Unsolved)
+                        && !types_compatible(expected, &arg_type)
+                    {
+                        return Err(CompileError::typecheck(
+                            &format!(
+                                "argument {} type mismatch in call through Fn variable {}: \
+                                 expected {:?}, got {:?}",
+                                i + 1,
+                                fn_name,
+                                expected,
+                                arg_type
+                            ),
+                            (0, 0),
+                        ));
+                    }
+                }
+                return Ok(*return_type);
+            }
+
             // Get function type from symbol table
             if let Some(fn_expr) = symbols.get_symbol_value(index) {
                 // Extract the function from either DefineFunction or Lambda
@@ -813,7 +856,12 @@ pub fn typecheck(
                 ));
             }
 
-            Ok(DataType::Unsolved) // Lambda expressions themselves don't have a simple type representation yet
+            // A Lambda *expression* (used as a value, e.g. passed as an
+            // argument) has type `Fn(paramTypes...): returnType`.
+            Ok(DataType::Fn {
+                params: func.params.iter().map(|p| p.data_type.clone()).collect(),
+                return_type: Box::new(func.return_type.clone()),
+            })
         }
 
         Expr::DefineFunction { value, .. } => {
@@ -945,7 +993,7 @@ pub fn typecheck(
 
             // Extract field definitions from the struct type
             let expected_fields = match struct_def {
-                DataType::Struct(params) => params,
+                DataType::Struct(def) => def.fields,
                 _ => {
                     return Err(CompileError::typecheck(
                         &format!("{} is not a struct type", type_name),
@@ -1030,9 +1078,9 @@ pub fn typecheck(
 
             // 3. Verify it's a struct and get field type
             match resolved_type {
-                DataType::Struct(params) => {
+                DataType::Struct(def) => {
                     // 4. Find the field and return its type
-                    params
+                    def.fields
                         .iter()
                         .find(|p| p.name == *field_name)
                         .map(|p| p.data_type.clone())
@@ -1052,49 +1100,6 @@ pub fn typecheck(
                 )),
             }
         }
-    }
-}
-
-// Helper function to check if two types are compatible
-fn types_compatible(t1: &DataType, t2: &DataType) -> bool {
-    match (t1, t2) {
-        (DataType::Unsolved, _) | (_, DataType::Unsolved) => true,
-        (DataType::Int, DataType::Int) => true,
-        (DataType::Flt, DataType::Flt) => true,
-        (DataType::Str, DataType::Str) => true,
-        (DataType::Bool, DataType::Bool) => true,
-        (DataType::Int, DataType::Flt) | (DataType::Flt, DataType::Int) => true, // Numeric compatibility
-        (DataType::List { element_type: e1 }, DataType::List { element_type: e2 }) => {
-            types_compatible(e1, e2)
-        }
-        (
-            DataType::Map {
-                key_type: k1,
-                value_type: v1,
-            },
-            DataType::Map {
-                key_type: k2,
-                value_type: v2,
-            },
-        ) => types_compatible(k1, k2) && types_compatible(v1, v2),
-        (DataType::Range(_), DataType::Range(_)) => {
-            // For now, all ranges are compatible with each other
-            // In the future we might want to check the bounds
-            true
-        }
-        // Struct compatibility - check field names and types match
-        (DataType::Struct(params1), DataType::Struct(params2)) => {
-            if params1.len() != params2.len() {
-                return false;
-            }
-            // Check that all field names and types match (order matters)
-            params1.iter().zip(params2.iter()).all(|(p1, p2)| {
-                p1.name == p2.name && types_compatible(&p1.data_type, &p2.data_type)
-            })
-        }
-        // TypeRef compatibility - same name means compatible
-        (DataType::TypeRef(name1), DataType::TypeRef(name2)) => name1 == name2,
-        _ => false,
     }
 }
 

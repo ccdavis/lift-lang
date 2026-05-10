@@ -1,0 +1,22 @@
+// Regression: `x := x` for heap-typed mutable variables must not UAF.
+// Bug: rebind path released the old slot before retaining the new value;
+// when `value` aliased the same slot at refcount=1, the allocation was
+// freed, then the retain wrote to freed memory.
+
+let var s: Str = 'aliased';
+s := s;
+output(s);
+
+let var xs: List of Int = [1, 2, 3];
+xs := xs;
+output(xs);
+
+let var ys: List of Str = ['a', 'b'];
+ys := ys;
+output(ys);
+
+let var m: Map of Str to Int = #{'a': 1, 'b': 2};
+m := m;
+output(m);
+
+0

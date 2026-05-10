@@ -3,7 +3,7 @@
 use super::types::VarInfo;
 use super::CodeGenerator;
 use crate::symboltable::SymbolTable;
-use crate::syntax::{Expr, LiteralData, Operator};
+use crate::syntax::{DataType, Expr, LiteralData, Operator};
 use cranelift::prelude::*;
 use cranelift_codegen::ir::FuncRef;
 use cranelift_module::Module;
@@ -63,10 +63,11 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 // Get pointer to the stack slot
                 let str_ptr = builder.ins().stack_addr(types::I64, slot, 0);
 
-                // Call lift_str_new to create a heap-allocated string
+                // Call lift_str_literal to get an immortal pooled string
+                // (deduplicated, no refcount overhead)
                 let func_ref = runtime_funcs
-                    .get("lift_str_new")
-                    .ok_or_else(|| "Runtime function lift_str_new not found".to_string())?;
+                    .get("lift_str_literal")
+                    .ok_or_else(|| "Runtime function lift_str_literal not found".to_string())?;
                 let inst = builder.ins().call(*func_ref, &[str_ptr]);
                 let result = builder.inst_results(inst)[0];
 
@@ -85,6 +86,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         use crate::semantic::determine_type_with_symbols;
@@ -112,6 +115,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("String operation requires non-Unit left operand")?;
@@ -121,6 +126,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("String operation requires non-Unit right operand")?;
@@ -193,6 +200,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("Float operation requires non-Unit left operand")?;
@@ -202,6 +211,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("Float operation requires non-Unit right operand")?;
@@ -268,6 +279,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("Struct comparison requires non-Unit left operand")?;
@@ -277,6 +290,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("Struct comparison requires non-Unit right operand")?;
@@ -319,6 +334,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("Range operation requires non-Unit left operand")?;
@@ -328,6 +345,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("Range operation requires non-Unit right operand")?;
@@ -348,6 +367,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or("Binary operation requires non-Unit left operand")?;
@@ -357,6 +378,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or("Binary operation requires non-Unit right operand")?;
@@ -429,6 +452,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         let val = Self::compile_expr_static(
@@ -437,6 +462,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or("Unary operation requires non-Unit operand")?;
@@ -465,6 +492,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         use crate::compile_types::is_heap_type;
@@ -480,6 +509,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?;
 
@@ -509,6 +540,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         // Evaluate the condition
@@ -518,6 +551,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or("If condition must produce a value")?;
@@ -534,7 +569,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         let result_slot = if produces_value {
             Some(builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
-                8, // 8 bytes for I64
+                8, // 8 bytes covers I64, F64, and pointers
                 0,
             )))
         } else {
@@ -547,7 +582,16 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             .ins()
             .brif(cond_val, then_block, &[], else_block, &[]);
 
-        // Compile the then branch
+        // Snapshot the variable set so we can identify variables introduced in
+        // each branch. Without this, variables declared inside a branch leak
+        // into the outer variables map and emit_scope_releases at function exit
+        // will load from a stack slot that may be uninitialized (if the other
+        // branch ran), then call lift_*_release on garbage → SIGSEGV.
+        // See block_scoped_release below.
+        let pre_branch_vars: std::collections::HashSet<String> =
+            variables.keys().cloned().collect();
+
+        // ----- Then branch -----
         builder.switch_to_block(then_block);
         builder.seal_block(then_block);
         let then_val = Self::compile_expr_static(
@@ -556,18 +600,33 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?;
 
+        // Track the actual value type (I64, F64, etc.) so the load matches the stores.
+        // Both branches must agree (typechecker enforces this); we capture from the first
+        // branch that produces a value.
+        let mut result_type: Option<types::Type> = None;
+
         if produces_value {
             let then_result = then_val.unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+            result_type = Some(builder.func.dfg.value_type(then_result));
             builder
                 .ins()
                 .stack_store(then_result, result_slot.unwrap(), 0);
         }
+        Self::block_scoped_release(
+            builder,
+            variables,
+            &pre_branch_vars,
+            then_expr,
+            runtime_funcs,
+        )?;
         builder.ins().jump(merge_block, &[]);
 
-        // Compile the else branch
+        // ----- Else branch -----
         builder.switch_to_block(else_block);
         builder.seal_block(else_block);
         let else_val = Self::compile_expr_static(
@@ -576,15 +635,27 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?;
 
         if produces_value {
             let else_result = else_val.unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+            if result_type.is_none() {
+                result_type = Some(builder.func.dfg.value_type(else_result));
+            }
             builder
                 .ins()
                 .stack_store(else_result, result_slot.unwrap(), 0);
         }
+        Self::block_scoped_release(
+            builder,
+            variables,
+            &pre_branch_vars,
+            else_expr,
+            runtime_funcs,
+        )?;
         builder.ins().jump(merge_block, &[]);
 
         // Switch to merge block and load the result
@@ -592,13 +663,58 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         builder.seal_block(merge_block);
 
         if produces_value {
+            let load_type = result_type.unwrap_or(types::I64);
             let result = builder
                 .ins()
-                .stack_load(types::I64, result_slot.unwrap(), 0);
+                .stack_load(load_type, result_slot.unwrap(), 0);
+            // Variables introduced in either branch were owned by that branch
+            // and have already been released (or returned). Drop their entries
+            // from the map so the outer scope's release pass doesn't touch
+            // their (now possibly stale) slots.
+            variables.retain(|name, _| pre_branch_vars.contains(name));
             Ok(Some(result))
         } else {
+            variables.retain(|name, _| pre_branch_vars.contains(name));
             Ok(None)
         }
+    }
+
+    /// Release heap variables introduced in a branch before its merge jump.
+    ///
+    /// `pre_branch_vars` is the snapshot of variable names that existed before
+    /// the branch ran. Any variables added during the branch are owned by the
+    /// branch's scope and must be released at branch exit — except the one
+    /// being returned as the branch's value, if any.
+    fn block_scoped_release(
+        builder: &mut FunctionBuilder,
+        variables: &HashMap<String, VarInfo>,
+        pre_branch_vars: &std::collections::HashSet<String>,
+        branch_expr: &Expr,
+        runtime_funcs: &HashMap<String, FuncRef>,
+    ) -> Result<(), String> {
+        use crate::compile_types::is_heap_type;
+
+        let returned_var = Self::find_return_variable(branch_expr);
+        for (name, var_info) in variables {
+            if pre_branch_vars.contains(name) {
+                continue;
+            }
+            if var_info.is_param {
+                continue;
+            }
+            if returned_var.as_deref() == Some(name.as_str()) {
+                continue;
+            }
+            if let Some(ref lt) = var_info.lift_type {
+                if is_heap_type(lt) {
+                    let val = builder
+                        .ins()
+                        .stack_load(var_info.cranelift_type, var_info.slot, 0);
+                    Self::emit_release(builder, val, lt, runtime_funcs)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn compile_while_expr(
@@ -608,6 +724,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         // Create blocks for loop header, body, and exit
@@ -626,12 +744,13 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or("While condition must produce a value")?;
 
         builder.ins().brif(cond_val, loop_body, &[], loop_exit, &[]);
-        builder.seal_block(loop_header);
 
         // Loop body: execute body and jump back to header
         builder.switch_to_block(loop_body);
@@ -641,10 +760,18 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?;
         builder.ins().jump(loop_header, &[]);
         builder.seal_block(loop_body);
+
+        // loop_header has two predecessors: the initial jump (line 630) and the
+        // back-edge from loop_body (just emitted). Both are now declared, so it
+        // is safe to seal. Sealing earlier causes Cranelift's SSA builder to
+        // panic when the back-edge tries to declare a new predecessor.
+        builder.seal_block(loop_header);
 
         // Exit block
         builder.switch_to_block(loop_exit);
@@ -660,6 +787,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<(), String> {
         use crate::compile_types::is_heap_type;
@@ -681,6 +810,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or_else(|| "Output requires non-Unit expression".to_string())?;

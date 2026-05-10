@@ -1,0 +1,7 @@
+function assign_leak(): Int {
+    let var x = [1, 2, 3];
+    x := [4, 5, 6]; // releases [1,2,3], retains [4,5,6]
+    x.first()
+};
+
+output(assign_leak());

@@ -1,0 +1,16 @@
+// Test recursive release of container elements
+// Without recursive release, strings inside lists/maps would leak
+
+// List of strings - elements should be freed when list is freed
+let names = ['Alice', 'Bob', 'Carol'];
+output(names);
+
+// Map with string values - values should be freed when map is freed
+let ages = #{'Alice': 25, 'Bob': 30};
+output(ages);
+
+// String in list accessed by index
+let first = names[0];
+output(first);
+
+0

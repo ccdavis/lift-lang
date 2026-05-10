@@ -29,6 +29,7 @@ impl JITCompiler {
         builder.symbol("lift_output_list", runtime::lift_output_list as *const u8);
         builder.symbol("lift_output_map", runtime::lift_output_map as *const u8);
         builder.symbol("lift_str_new", runtime::lift_str_new as *const u8);
+        builder.symbol("lift_str_literal", runtime::lift_str_literal as *const u8);
         builder.symbol("lift_str_concat", runtime::lift_str_concat as *const u8);
         builder.symbol("lift_str_len", runtime::lift_str_len as *const u8);
         builder.symbol("lift_str_eq", runtime::lift_str_eq as *const u8);
@@ -132,6 +133,29 @@ impl JITCompiler {
             runtime::lift_struct_release as *const u8,
         );
 
+        // Closure runtime
+        builder.symbol("lift_closure_new", runtime::lift_closure_new as *const u8);
+        builder.symbol(
+            "lift_closure_set_capture",
+            runtime::lift_closure_set_capture as *const u8,
+        );
+        builder.symbol(
+            "lift_closure_get_capture",
+            runtime::lift_closure_get_capture as *const u8,
+        );
+        builder.symbol(
+            "lift_closure_get_fn",
+            runtime::lift_closure_get_fn as *const u8,
+        );
+        builder.symbol(
+            "lift_closure_retain",
+            runtime::lift_closure_retain as *const u8,
+        );
+        builder.symbol(
+            "lift_closure_release",
+            runtime::lift_closure_release as *const u8,
+        );
+
         // Create the JIT module
         let module = JITModule::new(builder);
 
@@ -159,11 +183,31 @@ impl JITCompiler {
         // Get the function pointer
         let code = self.module.get_finalized_function(func_id);
 
-        // Cast to function pointer and execute
+        // Cast to function pointer and execute. Wrap in catch_unwind so a
+        // panic from JIT-emitted code (or runtime helpers it calls) doesn't
+        // skip the immortal-string-pool cleanup. Lift's runtime library is
+        // designed to NOT panic across the FFI boundary (see
+        // `runtime::runtime_error`), so this is defense-in-depth.
         let main_fn = unsafe { std::mem::transmute::<_, fn() -> i64>(code) };
-        let result = main_fn();
+        let exec_result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| main_fn()));
 
-        Ok(result)
+        // Always clean up the immortal string pool, even on panic.
+        unsafe {
+            runtime::lift_str_pool_cleanup();
+        }
+
+        match exec_result {
+            Ok(result) => Ok(result),
+            Err(payload) => {
+                let msg = payload
+                    .downcast_ref::<&'static str>()
+                    .copied()
+                    .or_else(|| payload.downcast_ref::<String>().map(|s| s.as_str()))
+                    .unwrap_or("JIT-emitted code panicked");
+                Err(format!("Runtime panic: {}", msg).into())
+            }
+        }
     }
 }
 

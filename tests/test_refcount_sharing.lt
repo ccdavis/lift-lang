@@ -1,0 +1,6 @@
+// Test refcounting with shared references
+let x = 'hello';
+let y = x;
+output(x);
+output(y);
+0

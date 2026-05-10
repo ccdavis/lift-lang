@@ -1,0 +1,29 @@
+// Full HOF test: user-defined map_int/filter_int/reduce_int
+function reduce_int(list: List of Int, init: Int, f: Fn(Int, Int): Int): Int {
+    let var acc = init;
+    let var i = 0;
+    let n = len(list);
+    while i < n {
+        acc := f(a: acc, b: list[i]);
+        i := i + 1
+    };
+    acc
+};
+
+function count_if(list: List of Int, pred: Fn(Int): Bool): Int {
+    let var c = 0;
+    let var i = 0;
+    let n = len(list);
+    while i < n {
+        if pred(x: list[i]) {
+            c := c + 1
+        };
+        i := i + 1
+    };
+    c
+};
+
+let xs = [1, 2, 3, 4, 5];
+output(reduce_int(list: xs, init: 0, f: Lambda (a: Int, b: Int): Int { a + b }));
+output(reduce_int(list: xs, init: 1, f: Lambda (a: Int, b: Int): Int { a * b }));
+output(count_if(list: xs, pred: Lambda (x: Int): Bool { x > 2 }))

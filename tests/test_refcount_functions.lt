@@ -1,0 +1,19 @@
+// Test refcounting with functions
+function make_greeting(name: Str): Str {
+    name
+};
+
+let greeting = make_greeting(name: 'Alice');
+output(greeting);
+
+// Test function that creates strings internally
+function count_to(n: Int): Int {
+    let var i = 0;
+    while i < n {
+        i := i + 1
+    };
+    i
+};
+
+let result = count_to(n: 5);
+output(result)

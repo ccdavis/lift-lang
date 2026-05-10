@@ -16,7 +16,7 @@ pub mod typecheck_structs;
 
 // Re-export main public functions
 pub use symbol_processing::add_symbols;
-pub use type_inference::{determine_type, determine_type_with_symbols};
+pub use type_inference::determine_type_with_symbols;
 pub use typecheck::typecheck;
 
 // Debug flag for semantic analysis
@@ -196,17 +196,37 @@ pub(crate) fn types_compatible(t1: &DataType, t2: &DataType) -> bool {
             true
         }
         // Struct compatibility - check field names and types match
-        (DataType::Struct(params1), DataType::Struct(params2)) => {
-            if params1.len() != params2.len() {
+        (DataType::Struct(d1), DataType::Struct(d2)) => {
+            if d1.fields.len() != d2.fields.len() {
                 return false;
             }
             // Check that all field names and types match (order matters)
-            params1.iter().zip(params2.iter()).all(|(p1, p2)| {
+            d1.fields.iter().zip(d2.fields.iter()).all(|(p1, p2)| {
                 p1.name == p2.name && types_compatible(&p1.data_type, &p2.data_type)
             })
         }
         // TypeRef compatibility - same name means compatible
         (DataType::TypeRef(name1), DataType::TypeRef(name2)) => name1 == name2,
+        // TypeRef ↔ Struct compatibility - a TypeRef matching a Struct's name
+        (DataType::TypeRef(name), DataType::Struct(def))
+        | (DataType::Struct(def), DataType::TypeRef(name)) => *name == def.name,
+        // Unit only matches Unit.
+        (DataType::Unit, DataType::Unit) => true,
+        // Function-type compatibility: same arity, compatible param/return types.
+        (
+            DataType::Fn {
+                params: p1,
+                return_type: r1,
+            },
+            DataType::Fn {
+                params: p2,
+                return_type: r2,
+            },
+        ) => {
+            p1.len() == p2.len()
+                && p1.iter().zip(p2.iter()).all(|(a, b)| types_compatible(a, b))
+                && types_compatible(r1, r2)
+        }
         _ => false,
     }
 }

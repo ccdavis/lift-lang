@@ -1,0 +1,10 @@
+// Stress test: loop that reassigns strings repeatedly
+// Without refcounting this would leak 1000 strings
+let var i = 0;
+let var s = 'start';
+while i < 1000 {
+    s := 'iteration';
+    i := i + 1
+};
+output(s);
+output(i)

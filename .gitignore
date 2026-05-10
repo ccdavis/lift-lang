@@ -1,1 +1,7 @@
 /target
+/.cargo
+
+# Built bench binaries
+examples/mandelbrot/mandelbrot_bench_c_O2
+examples/mandelbrot/mandelbrot_bench_c_O3
+examples/mandelbrot/mandelbrot_bench_go

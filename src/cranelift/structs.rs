@@ -3,7 +3,7 @@
 use super::types::{data_type_to_type_tag, VarInfo};
 use super::CodeGenerator;
 use crate::symboltable::SymbolTable;
-use crate::syntax::Expr;
+use crate::syntax::{DataType, Expr};
 use cranelift::prelude::*;
 use cranelift_codegen::ir::FuncRef;
 use cranelift_module::Module;
@@ -17,6 +17,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         use crate::syntax::DataType;
@@ -90,6 +92,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or_else(|| format!("Struct field '{}' must produce a value", field_name))?;
@@ -150,6 +154,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         // Compile the struct expression
@@ -159,6 +165,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or_else(|| "Field access expression must produce a value".to_string())?;
@@ -197,8 +205,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         let expr_type = crate::semantic::determine_type_with_symbols(expr, symbols, 0);
         if let Some(ref et) = expr_type {
             let resolved = Self::resolve_type_alias(et, symbols);
-            if let crate::syntax::DataType::Struct(params) = resolved {
-                if let Some(param) = params.iter().find(|p| p.name == field_name) {
+            if let crate::syntax::DataType::Struct(def) = &resolved {
+                if let Some(param) = def.fields.iter().find(|p| p.name == field_name) {
                     let field_type = Self::resolve_type_alias(&param.data_type, symbols);
                     if matches!(field_type, crate::syntax::DataType::Flt) {
                         // Bitcast i64 back to f64 for float fields
@@ -223,6 +231,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         use crate::syntax::DataType;
@@ -265,6 +275,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or_else(|| "Field assignment value must produce a value".to_string())?;

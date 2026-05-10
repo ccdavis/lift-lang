@@ -11,7 +11,6 @@ use lalrpop_util::{lalrpop_mod, ParseError};
 use std::error;
 use std::fs;
 use symboltable::SymbolTable;
-use syntax::*;
 
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
@@ -204,8 +203,31 @@ fn main() {
                 eprintln!("Compilation error: {}", e);
             }
         } else {
-            if let Err(e) = interpret_code(&code) {
-                eprintln!("Error: {}", e);
+            // Run interpreter in a thread with a larger stack to support deep recursion
+            // Default stack is ~8MB, we use 64MB to support recursive algorithms
+            let builder = std::thread::Builder::new().stack_size(64 * 1024 * 1024);
+            let code_clone = code.clone();
+            let handle = match builder.spawn(move || {
+                if let Err(e) = interpret_code(&code_clone) {
+                    eprintln!("Error: {}", e);
+                }
+            }) {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("Failed to spawn interpreter thread: {}", e);
+                    std::process::exit(1);
+                }
+            };
+
+            if let Err(payload) = handle.join() {
+                // Surface the actual panic message, not a hardcoded string.
+                let msg = payload
+                    .downcast_ref::<&'static str>()
+                    .copied()
+                    .or_else(|| payload.downcast_ref::<String>().map(|s| s.as_str()))
+                    .unwrap_or("interpreter thread panicked (non-string payload)");
+                eprintln!("Interpreter panic: {}", msg);
+                std::process::exit(1);
             }
         }
     }
