@@ -1,0 +1,69 @@
+// Mandelbrot benchmark - iterative
+// Resolution: 200x100, max_iter: 500
+// Matches mandelbrot_bench.{c,go,py} byte-for-byte.
+
+function in_mandelbrot(cx: Flt, cy: Flt, max_iter: Int): Bool {
+    let var zx = 0.0;
+    let var zy = 0.0;
+    let var iter = 0;
+    let var escaped = 0;
+
+    while iter < max_iter and escaped = 0 {
+        let zx2 = zx * zx;
+        let zy2 = zy * zy;
+        if zx2 + zy2 > 4.0 {
+            escaped := 1;
+            0
+        } else {
+            let new_zy = 2.0 * zx * zy + cy;
+            zx := zx2 - zy2 + cx;
+            zy := new_zy;
+            iter := iter + 1;
+            0
+        }
+    };
+
+    escaped = 0
+};
+
+function visualize(): Int {
+    let width = 200;
+    let height = 100;
+    let max_iter = 500;
+
+    let x_min = 0.0 - 2.5;
+    let x_max = 1.0;
+    let y_min = 0.0 - 1.0;
+    let y_max = 1.0;
+
+    let dx = (x_max - x_min) / 200.0;
+    let dy = (y_max - y_min) / 100.0;
+
+    let var row = 0;
+    while row < height {
+        let y_flt = 1.0 * row;
+        let cy = y_min + y_flt * dy;
+
+        let var line = '';
+        let var col = 0;
+        while col < width {
+            let x_flt = 1.0 * col;
+            let cx = x_min + x_flt * dx;
+
+            if in_mandelbrot(cx: cx, cy: cy, max_iter: max_iter) {
+                line := line + '*'
+            } else {
+                line := line + '.'
+            };
+
+            col := col + 1
+        };
+
+        output(line);
+        row := row + 1
+    };
+
+    0
+};
+
+visualize()

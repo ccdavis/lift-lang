@@ -512,8 +512,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         user_func_refs: &HashMap<String, FuncRef>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
-        use crate::compile_types::is_heap_type;
-
         // Evaluate the condition
         let cond_val = Self::compile_expr_static(
             builder,
