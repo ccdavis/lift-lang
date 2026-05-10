@@ -512,6 +512,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         user_func_refs: &HashMap<String, FuncRef>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
+        use crate::compile_types::is_heap_type;
+
         // Evaluate the condition
         let cond_val = Self::compile_expr_static(
             builder,
@@ -548,7 +550,16 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             .ins()
             .brif(cond_val, then_block, &[], else_block, &[]);
 
-        // Compile the then branch
+        // Snapshot the variable set so we can identify variables introduced in
+        // each branch. Without this, variables declared inside a branch leak
+        // into the outer variables map and emit_scope_releases at function exit
+        // will load from a stack slot that may be uninitialized (if the other
+        // branch ran), then call lift_*_release on garbage → SIGSEGV.
+        // See block_scoped_release below.
+        let pre_branch_vars: std::collections::HashSet<String> =
+            variables.keys().cloned().collect();
+
+        // ----- Then branch -----
         builder.switch_to_block(then_block);
         builder.seal_block(then_block);
         let then_val = Self::compile_expr_static(
@@ -572,9 +583,16 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 .ins()
                 .stack_store(then_result, result_slot.unwrap(), 0);
         }
+        Self::block_scoped_release(
+            builder,
+            variables,
+            &pre_branch_vars,
+            then_expr,
+            runtime_funcs,
+        )?;
         builder.ins().jump(merge_block, &[]);
 
-        // Compile the else branch
+        // ----- Else branch -----
         builder.switch_to_block(else_block);
         builder.seal_block(else_block);
         let else_val = Self::compile_expr_static(
@@ -595,6 +613,13 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 .ins()
                 .stack_store(else_result, result_slot.unwrap(), 0);
         }
+        Self::block_scoped_release(
+            builder,
+            variables,
+            &pre_branch_vars,
+            else_expr,
+            runtime_funcs,
+        )?;
         builder.ins().jump(merge_block, &[]);
 
         // Switch to merge block and load the result
@@ -606,10 +631,54 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             let result = builder
                 .ins()
                 .stack_load(load_type, result_slot.unwrap(), 0);
+            // Variables introduced in either branch were owned by that branch
+            // and have already been released (or returned). Drop their entries
+            // from the map so the outer scope's release pass doesn't touch
+            // their (now possibly stale) slots.
+            variables.retain(|name, _| pre_branch_vars.contains(name));
             Ok(Some(result))
         } else {
+            variables.retain(|name, _| pre_branch_vars.contains(name));
             Ok(None)
         }
+    }
+
+    /// Release heap variables introduced in a branch before its merge jump.
+    ///
+    /// `pre_branch_vars` is the snapshot of variable names that existed before
+    /// the branch ran. Any variables added during the branch are owned by the
+    /// branch's scope and must be released at branch exit — except the one
+    /// being returned as the branch's value, if any.
+    fn block_scoped_release(
+        builder: &mut FunctionBuilder,
+        variables: &HashMap<String, VarInfo>,
+        pre_branch_vars: &std::collections::HashSet<String>,
+        branch_expr: &Expr,
+        runtime_funcs: &HashMap<String, FuncRef>,
+    ) -> Result<(), String> {
+        use crate::compile_types::is_heap_type;
+
+        let returned_var = Self::find_return_variable(branch_expr);
+        for (name, var_info) in variables {
+            if pre_branch_vars.contains(name) {
+                continue;
+            }
+            if var_info.is_param {
+                continue;
+            }
+            if returned_var.as_deref() == Some(name.as_str()) {
+                continue;
+            }
+            if let Some(ref lt) = var_info.lift_type {
+                if is_heap_type(lt) {
+                    let val = builder
+                        .ins()
+                        .stack_load(var_info.cranelift_type, var_info.slot, 0);
+                    Self::emit_release(builder, val, lt, runtime_funcs)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn compile_while_expr(
