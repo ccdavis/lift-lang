@@ -177,10 +177,12 @@ impl Expr {
                     interpret_call(symbols, current_scope, method_name, *fn_index, &all_args)
                 }
             }
-            Expr::Lambda {
-                ref value,
-                environment,
-            } => interpret_lambda(symbols, value, *environment),
+            // A Lambda used as a value (passed as an arg, bound in a let, etc.)
+            // is a first-class function value — it must NOT execute its body
+            // here. Execution happens via interpret_call, which binds args into
+            // the lambda's environment first. (Direct named-function calls go
+            // through Expr::Call → interpret_call as well.)
+            Expr::Lambda { .. } => Ok(self.clone()),
             Expr::DefineFunction { .. } => Ok(Expr::Unit), // The function got assigned in an earlier compiler pass
             Expr::DefineType { .. } => Ok(Expr::Unit), // The type definition was registered in an earlier compiler pass
             Expr::Unit => Ok(Expr::Unit),
@@ -499,20 +501,80 @@ fn interpret_call(
     index: (usize, usize),
     args: &[KeywordArg],
 ) -> InterpreterResult {
-    // Get the lambda for this function
-    let lm = match symbols.get_compiletime_value(&index) {
-        Some(expr) => expr,
-        None => {
-            return Err(Box::new(RuntimeError::new(
-                &format!(
-                    "Can't find function definition for '{}' at index '{},{}'",
-                    fn_name, index.0, index.1
-                ),
-                None,
-                None,
-            )));
+    // Indirect call: the symbol was a Fn-typed binding (typically a parameter)
+    // and was bound at runtime to a Lambda value via positional argument
+    // passing. Prefer the runtime value when it's a Lambda; fall back to the
+    // compile-time value (DefineFunction / Lambda for ordinary calls).
+    let runtime_lm = symbols.get_runtime_value(&index);
+    let lm = if matches!(&runtime_lm, Some(Expr::Lambda { .. })) {
+        runtime_lm.unwrap()
+    } else {
+        match symbols.get_compiletime_value(&index) {
+            Some(expr) => expr,
+            None => {
+                return Err(Box::new(RuntimeError::new(
+                    &format!(
+                        "Can't find function definition for '{}' at index '{},{}'",
+                        fn_name, index.0, index.1
+                    ),
+                    None,
+                    None,
+                )));
+            }
         }
     };
+
+    // Indirect calls (Fn-typed variables) bind args positionally because Fn
+    // types don't carry parameter names. Detect this case by checking whether
+    // the runtime value was a Lambda — for direct calls the args' names match
+    // declared parameter names, but for indirect calls they may not.
+    let is_indirect = matches!(&lm, Expr::Lambda { .. })
+        && symbols
+            .get_compiletime_value(&index)
+            .as_ref()
+            .map(|e| !matches!(e, Expr::Lambda { .. } | Expr::DefineFunction { .. }))
+            .unwrap_or(true);
+
+    if is_indirect {
+        if let Expr::Lambda {
+            value: ref func,
+            environment,
+        } = lm
+        {
+            if args.len() != func.params.len() {
+                return Err(Box::new(RuntimeError::new(
+                    &format!(
+                        "Function {fn_name} (indirect) expects {} args, got {}",
+                        func.params.len(),
+                        args.len()
+                    ),
+                    None,
+                    None,
+                )));
+            }
+            // Evaluate args in the calling scope, then bind positionally to
+            // the lambda's declared parameter slots.
+            let evaluated: Vec<Expr> = args
+                .iter()
+                .map(|a| a.value.interpret(symbols, current_scope))
+                .collect::<Result<_, _>>()?;
+            for (param, arg_value) in func.params.iter().zip(evaluated) {
+                if let Some(slot) = symbols.get_index_in_scope(&param.name, environment) {
+                    symbols.update_runtime_value(arg_value, &(environment, slot));
+                } else {
+                    return Err(Box::new(RuntimeError::new(
+                        &format!(
+                            "indirect call to {fn_name}: cannot bind parameter '{}'",
+                            param.name
+                        ),
+                        None,
+                        None,
+                    )));
+                }
+            }
+            return interpret_lambda(symbols, func, environment);
+        }
+    }
 
     // If the call has any arguments we have to  evaluate them in the current scope before passing to the
     // lambda  (by updating the lambda's  environment with their values.)

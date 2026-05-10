@@ -297,6 +297,12 @@ pub fn determine_type_with_symbols(
 
         Expr::Len { .. } => Some(DataType::Int),
 
+        // A Lambda *expression* used as a value carries its function signature.
+        Expr::Lambda { value: func, .. } => Some(DataType::Fn {
+            params: func.params.iter().map(|p| p.data_type.clone()).collect(),
+            return_type: Box::new(func.return_type.clone()),
+        }),
+
         Expr::StructLiteral { type_name, .. } => {
             // Struct literals have the type of their struct
             Some(DataType::TypeRef(type_name.clone()))

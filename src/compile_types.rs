@@ -35,6 +35,8 @@ pub fn lift_type_to_cranelift(data_type: &DataType) -> Result<Type, String> {
         DataType::Set(_) => Ok(types::I64),
         DataType::Enum(_) => Ok(types::I64),
         DataType::Struct(_) => Ok(types::I64),
+        DataType::Fn { .. } => Ok(types::I64), // Fn values are function pointers
+        DataType::Unit => Ok(types::I64),      // Unit lowers to a dummy 0
     }
 }
 

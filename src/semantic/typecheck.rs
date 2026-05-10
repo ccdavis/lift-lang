@@ -504,6 +504,48 @@ pub fn typecheck(
             index,
             args,
         } => {
+            // Indirect call: the symbol resolves to a value of `Fn(...): T` type
+            // (typically a parameter), not to a DefineFunction/Lambda. Validate
+            // arg count and types against the Fn type's signature; positional
+            // matching, since Fn types don't carry parameter names.
+            if let Some(DataType::Fn {
+                params: fn_params,
+                return_type,
+            }) = symbols.get_symbol_type(index)
+            {
+                if args.len() != fn_params.len() {
+                    return Err(CompileError::typecheck(
+                        &format!(
+                            "Function {} (Fn type) expects {} arguments, got {}",
+                            fn_name,
+                            fn_params.len(),
+                            args.len()
+                        ),
+                        (0, 0),
+                    ));
+                }
+                for (i, arg) in args.iter().enumerate() {
+                    let arg_type = typecheck(&arg.value, symbols, _current_scope_id)?;
+                    let expected = &fn_params[i];
+                    if !matches!(expected, DataType::Unsolved)
+                        && !types_compatible(expected, &arg_type)
+                    {
+                        return Err(CompileError::typecheck(
+                            &format!(
+                                "argument {} type mismatch in call through Fn variable {}: \
+                                 expected {:?}, got {:?}",
+                                i + 1,
+                                fn_name,
+                                expected,
+                                arg_type
+                            ),
+                            (0, 0),
+                        ));
+                    }
+                }
+                return Ok(*return_type);
+            }
+
             // Get function type from symbol table
             if let Some(fn_expr) = symbols.get_symbol_value(index) {
                 // Extract the function from either DefineFunction or Lambda
@@ -814,7 +856,12 @@ pub fn typecheck(
                 ));
             }
 
-            Ok(DataType::Unsolved) // Lambda expressions themselves don't have a simple type representation yet
+            // A Lambda *expression* (used as a value, e.g. passed as an
+            // argument) has type `Fn(paramTypes...): returnType`.
+            Ok(DataType::Fn {
+                params: func.params.iter().map(|p| p.data_type.clone()).collect(),
+                return_type: Box::new(func.return_type.clone()),
+            })
         }
 
         Expr::DefineFunction { value, .. } => {
@@ -1098,6 +1145,23 @@ fn types_compatible(t1: &DataType, t2: &DataType) -> bool {
         // TypeRef ↔ Struct compatibility
         (DataType::TypeRef(name), DataType::Struct(def))
         | (DataType::Struct(def), DataType::TypeRef(name)) => *name == def.name,
+        // Unit is only compatible with itself.
+        (DataType::Unit, DataType::Unit) => true,
+        // Function-type compatibility: same arity, compatible param/return types.
+        (
+            DataType::Fn {
+                params: p1,
+                return_type: r1,
+            },
+            DataType::Fn {
+                params: p2,
+                return_type: r2,
+            },
+        ) => {
+            p1.len() == p2.len()
+                && p1.iter().zip(p2.iter()).all(|(a, b)| types_compatible(a, b))
+                && types_compatible(r1, r2)
+        }
         _ => false,
     }
 }
