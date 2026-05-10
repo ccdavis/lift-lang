@@ -25,6 +25,7 @@ pub(crate) fn data_type_to_type_tag(data_type: &DataType) -> i8 {
         DataType::Map { .. } => 5,    // TYPE_MAP
         DataType::Range(_) => 6,      // TYPE_RANGE
         DataType::Struct(_) => 7,     // TYPE_STRUCT
+        DataType::Fn { .. } => 8,     // TYPE_CLOSURE
         _ => 0,                       // Fallback to Int for unknown types
     }
 }

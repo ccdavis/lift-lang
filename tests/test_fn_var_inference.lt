@@ -1,0 +1,22 @@
+// Regression: type inference for calls through Fn-typed variables / params.
+// Previously: `let f: Fn(Int): Int = ...; output(f(n: 5))` reported
+// "Cannot determine type for output expression" because the Call inference
+// branch only resolved DefineFunction / Lambda symbol values — not lets
+// holding a Fn-typed value or function parameters.
+
+let f: Fn(Int): Int = Lambda (n: Int): Int { n + 1 };
+output(f(n: 5));
+
+// Through a let chain
+let g = f;
+output(g(n: 10));
+
+// Via a Fn parameter inside a HOF body, where the call result feeds
+// another expression that needs inference.
+function apply_twice(h: Fn(Int): Int, x: Int): Int {
+    let mid = h(n: x);
+    h(n: mid)
+};
+output(apply_twice(h: f, x: 3));
+
+0

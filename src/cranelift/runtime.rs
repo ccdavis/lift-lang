@@ -665,6 +665,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             "lift_range_release",
             "lift_struct_retain",
             "lift_struct_release",
+            "lift_closure_retain",
+            "lift_closure_release",
         ];
 
         for name in &rc_types {
@@ -676,6 +678,68 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 .map_err(|e| format!("Failed to declare {}: {}", name, e))?;
             self.runtime_funcs.insert(name.to_string(), func_id);
         }
+
+        // ==================== Closure Declarations ====================
+
+        // lift_closure_new(fn_ptr: i64, n_captures: i64) -> *mut LiftClosure
+        let mut sig = self.module.make_signature();
+        sig.params.push(AbiParam::new(types::I64));
+        sig.params.push(AbiParam::new(types::I64));
+        sig.returns.push(AbiParam::new(pointer_type));
+        let func_id = self
+            .module
+            .declare_function("lift_closure_new", cranelift_module::Linkage::Import, &sig)
+            .map_err(|e| format!("Failed to declare lift_closure_new: {}", e))?;
+        self.runtime_funcs
+            .insert("lift_closure_new".to_string(), func_id);
+
+        // lift_closure_set_capture(c: *mut LiftClosure, i: i64, val: i64, tag: i8)
+        let mut sig = self.module.make_signature();
+        sig.params.push(AbiParam::new(pointer_type));
+        sig.params.push(AbiParam::new(types::I64));
+        sig.params.push(AbiParam::new(types::I64));
+        sig.params.push(AbiParam::new(types::I8));
+        let func_id = self
+            .module
+            .declare_function(
+                "lift_closure_set_capture",
+                cranelift_module::Linkage::Import,
+                &sig,
+            )
+            .map_err(|e| format!("Failed to declare lift_closure_set_capture: {}", e))?;
+        self.runtime_funcs
+            .insert("lift_closure_set_capture".to_string(), func_id);
+
+        // lift_closure_get_capture(c: *const LiftClosure, i: i64) -> i64
+        let mut sig = self.module.make_signature();
+        sig.params.push(AbiParam::new(pointer_type));
+        sig.params.push(AbiParam::new(types::I64));
+        sig.returns.push(AbiParam::new(types::I64));
+        let func_id = self
+            .module
+            .declare_function(
+                "lift_closure_get_capture",
+                cranelift_module::Linkage::Import,
+                &sig,
+            )
+            .map_err(|e| format!("Failed to declare lift_closure_get_capture: {}", e))?;
+        self.runtime_funcs
+            .insert("lift_closure_get_capture".to_string(), func_id);
+
+        // lift_closure_get_fn(c: *const LiftClosure) -> i64
+        let mut sig = self.module.make_signature();
+        sig.params.push(AbiParam::new(pointer_type));
+        sig.returns.push(AbiParam::new(types::I64));
+        let func_id = self
+            .module
+            .declare_function(
+                "lift_closure_get_fn",
+                cranelift_module::Linkage::Import,
+                &sig,
+            )
+            .map_err(|e| format!("Failed to declare lift_closure_get_fn: {}", e))?;
+        self.runtime_funcs
+            .insert("lift_closure_get_fn".to_string(), func_id);
 
         Ok(())
     }

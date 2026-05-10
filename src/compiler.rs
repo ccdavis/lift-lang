@@ -133,6 +133,29 @@ impl JITCompiler {
             runtime::lift_struct_release as *const u8,
         );
 
+        // Closure runtime
+        builder.symbol("lift_closure_new", runtime::lift_closure_new as *const u8);
+        builder.symbol(
+            "lift_closure_set_capture",
+            runtime::lift_closure_set_capture as *const u8,
+        );
+        builder.symbol(
+            "lift_closure_get_capture",
+            runtime::lift_closure_get_capture as *const u8,
+        );
+        builder.symbol(
+            "lift_closure_get_fn",
+            runtime::lift_closure_get_fn as *const u8,
+        );
+        builder.symbol(
+            "lift_closure_retain",
+            runtime::lift_closure_retain as *const u8,
+        );
+        builder.symbol(
+            "lift_closure_release",
+            runtime::lift_closure_release as *const u8,
+        );
+
         // Create the JIT module
         let module = JITModule::new(builder);
 

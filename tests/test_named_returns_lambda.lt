@@ -1,0 +1,16 @@
+// Regression: a named function whose body references an anonymous lambda
+// (either by returning it or by passing it to a HOF) used to fail to
+// compile because anonymous lambdas were declared AFTER named functions.
+// Two-phase declare-then-compile fixes that.
+
+function apply(x: Int, f: Fn(Int): Int): Int {
+    f(n: x)
+};
+
+function uses_lambda(x: Int): Int {
+    apply(x: x, f: Lambda (n: Int): Int { n + 1 })
+};
+
+output(uses_lambda(x: 5));
+output(uses_lambda(x: 41));
+0

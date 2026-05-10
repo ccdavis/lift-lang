@@ -509,14 +509,22 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         }
     }
 
-    /// Compile a user-defined function
-    pub(super) fn compile_user_function(
+    /// Declare a user function in the module: build its signature (including
+    /// hidden capture params), call `declare_function`, and remember both the
+    /// FuncId and the Signature on `self`. Idempotent — calling twice is a
+    /// no-op once the function is registered. This MUST run for every named
+    /// function and every anonymous lambda before any body is compiled, so
+    /// bodies can reference each other regardless of compile order.
+    pub(super) fn declare_user_function(
         &mut self,
         fn_name: &str,
         lambda_expr: &Expr,
         symbols: &SymbolTable,
     ) -> Result<(), String> {
-        // Extract the Lambda
+        if self.function_refs.contains_key(fn_name) {
+            return Ok(());
+        }
+
         let function = match lambda_expr {
             Expr::Lambda { value, .. } => value,
             _ => {
@@ -527,11 +535,9 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             }
         };
 
-        // Build Cranelift function signature
         let mut sig = self.module.make_signature();
         let pointer_type = self.module.target_config().pointer_type();
 
-        // Add parameters (resolve TypeRef to underlying types first)
         for param in &function.params {
             let resolved_param_type = Self::resolve_type_alias(&param.data_type, symbols);
             let param_type = Self::data_type_to_cranelift_type(&resolved_param_type, pointer_type);
@@ -540,9 +546,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
 
         // Append captured variables as HIDDEN parameters at the end of the
         // signature. They're invisible at the source level — every call site
-        // passes the values from the caller's scope (see
-        // append_capture_args). Owned clone so we can use it during body
-        // setup without re-borrowing self.
+        // passes the values from the caller's scope (see append_capture_args).
         let captures: Vec<(String, DataType)> = self
             .function_captures
             .get(fn_name)
@@ -557,24 +561,61 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 )));
         }
 
-        // Add return type (all functions have a return type in Lift)
-        // Resolve TypeRef to underlying type first
         let resolved_return_type = Self::resolve_type_alias(&function.return_type, symbols);
         let return_type = Self::data_type_to_cranelift_type(&resolved_return_type, pointer_type);
         sig.returns.push(AbiParam::new(return_type));
 
-        // Declare the function
         let func_id = self
             .module
             .declare_function(fn_name, cranelift_module::Linkage::Local, &sig)
             .map_err(|e| format!("Failed to declare function {}: {}", fn_name, e))?;
 
-        // Store function reference
         self.function_refs.insert(fn_name.to_string(), func_id);
+        self.function_sigs.insert(fn_name.to_string(), sig);
+
+        Ok(())
+    }
+
+    /// Compile a user-defined function body. Requires `declare_user_function`
+    /// to have already registered the function so its FuncId and Signature
+    /// are available in `self.function_refs` / `self.function_sigs`.
+    pub(super) fn compile_user_function(
+        &mut self,
+        fn_name: &str,
+        lambda_expr: &Expr,
+        symbols: &SymbolTable,
+    ) -> Result<(), String> {
+        // Idempotent declare — covers callers that haven't done a separate
+        // declare pass.
+        self.declare_user_function(fn_name, lambda_expr, symbols)?;
+
+        let function = match lambda_expr {
+            Expr::Lambda { value, .. } => value,
+            _ => {
+                return Err(format!(
+                    "DefineFunction value must be a Lambda, got: {:?}",
+                    lambda_expr
+                ))
+            }
+        };
+
+        let pointer_type = self.module.target_config().pointer_type();
+        let captures: Vec<(String, DataType)> = self
+            .function_captures
+            .get(fn_name)
+            .cloned()
+            .unwrap_or_default();
+
+        let func_id = *self.function_refs.get(fn_name).expect("declared above");
+        let sig = self
+            .function_sigs
+            .get(fn_name)
+            .cloned()
+            .expect("declared above");
 
         // Create a new context for this function
         let mut func_ctx = self.module.make_context();
-        func_ctx.func.signature = sig.clone();
+        func_ctx.func.signature = sig;
 
         // Build the function body
         {
@@ -730,6 +771,159 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         Ok(())
     }
 
+    /// Declare the per-lambda thunk used by indirect calls. The thunk has
+    /// signature `(closure*, visible_params...) -> ret`, matching the
+    /// `Fn(...): R` source type one-for-one regardless of how many things
+    /// the lambda actually captured. Without thunks, each lambda's body has
+    /// hidden capture params appended, which would force every indirect-call
+    /// site to know the (otherwise opaque) capture count + types.
+    pub(super) fn declare_lambda_thunk(
+        &mut self,
+        body_name: &str,
+        lambda_expr: &Expr,
+        symbols: &SymbolTable,
+    ) -> Result<(), String> {
+        let thunk_name = format!("{}__thunk", body_name);
+        if self.function_refs.contains_key(&thunk_name) {
+            return Ok(());
+        }
+        let function = match lambda_expr {
+            Expr::Lambda { value, .. } => value,
+            _ => return Err(format!("declare_lambda_thunk on non-Lambda: {:?}", lambda_expr)),
+        };
+        let pointer_type = self.module.target_config().pointer_type();
+        let mut sig = self.module.make_signature();
+        // Hidden first param: closure pointer.
+        sig.params.push(AbiParam::new(pointer_type));
+        // Visible params (matching the Fn source type).
+        for param in &function.params {
+            let resolved = Self::resolve_type_alias(&param.data_type, symbols);
+            sig.params
+                .push(AbiParam::new(Self::data_type_to_cranelift_type(
+                    &resolved,
+                    pointer_type,
+                )));
+        }
+        let resolved_ret = Self::resolve_type_alias(&function.return_type, symbols);
+        sig.returns.push(AbiParam::new(Self::data_type_to_cranelift_type(
+            &resolved_ret,
+            pointer_type,
+        )));
+        let func_id = self
+            .module
+            .declare_function(&thunk_name, cranelift_module::Linkage::Local, &sig)
+            .map_err(|e| format!("Failed to declare thunk {}: {}", thunk_name, e))?;
+        self.function_refs.insert(thunk_name.clone(), func_id);
+        self.function_sigs.insert(thunk_name, sig);
+        Ok(())
+    }
+
+    /// Compile the body of a lambda thunk. Loads each capture from the
+    /// closure record, then calls the underlying lambda body with the
+    /// visible args followed by the capture values, and returns the body's
+    /// result.
+    pub(super) fn compile_lambda_thunk(
+        &mut self,
+        body_name: &str,
+        lambda_expr: &Expr,
+        symbols: &SymbolTable,
+    ) -> Result<(), String> {
+        let thunk_name = format!("{}__thunk", body_name);
+        let function = match lambda_expr {
+            Expr::Lambda { value, .. } => value,
+            _ => return Err(format!("compile_lambda_thunk on non-Lambda: {:?}", lambda_expr)),
+        };
+        let captures: Vec<(String, DataType)> = self
+            .function_captures
+            .get(body_name)
+            .cloned()
+            .unwrap_or_default();
+
+        let body_func_id = *self
+            .function_refs
+            .get(body_name)
+            .ok_or_else(|| format!("Lambda body {} not declared", body_name))?;
+        let thunk_func_id = *self
+            .function_refs
+            .get(&thunk_name)
+            .ok_or_else(|| format!("Lambda thunk {} not declared", thunk_name))?;
+        let thunk_sig = self
+            .function_sigs
+            .get(&thunk_name)
+            .cloned()
+            .ok_or_else(|| format!("Lambda thunk {} sig missing", thunk_name))?;
+
+        let mut func_ctx = self.module.make_context();
+        func_ctx.func.signature = thunk_sig;
+
+        {
+            let mut builder = FunctionBuilder::new(&mut func_ctx.func, &mut self.builder_context);
+            let entry = builder.create_block();
+            builder.append_block_params_for_function_params(entry);
+            builder.switch_to_block(entry);
+            builder.seal_block(entry);
+
+            // Import the body function so we can call it.
+            let body_ref = self
+                .module
+                .declare_func_in_func(body_func_id, &mut builder.func);
+
+            // Import lift_closure_get_capture for capture loads.
+            let get_cap_id = *self
+                .runtime_funcs
+                .get("lift_closure_get_capture")
+                .ok_or("lift_closure_get_capture not declared")?;
+            let get_cap_ref = self
+                .module
+                .declare_func_in_func(get_cap_id, &mut builder.func);
+
+            let block_params = builder.block_params(entry).to_vec();
+            let closure_ptr = block_params[0];
+            // Visible args follow the closure pointer.
+            let n_visible = function.params.len();
+            let mut body_args: Vec<Value> = Vec::with_capacity(n_visible + captures.len());
+            for i in 0..n_visible {
+                body_args.push(block_params[1 + i]);
+            }
+            // Load each capture; bitcast i64→f64 if the capture is Flt.
+            for (i, (_cap_name, cap_type)) in captures.iter().enumerate() {
+                let idx = builder.ins().iconst(types::I64, i as i64);
+                let call = builder.ins().call(get_cap_ref, &[closure_ptr, idx]);
+                let raw = builder.inst_results(call)[0];
+                let resolved = Self::resolve_type_alias(cap_type, symbols);
+                let val = if matches!(resolved, DataType::Flt) {
+                    builder.ins().bitcast(types::F64, MemFlags::new(), raw)
+                } else {
+                    raw
+                };
+                body_args.push(val);
+            }
+
+            let call = builder.ins().call(body_ref, &body_args);
+            let body_result = builder.inst_results(call).to_vec();
+            if body_result.is_empty() {
+                builder.ins().return_(&[]);
+            } else {
+                builder.ins().return_(&body_result);
+            }
+            builder.finalize();
+        }
+
+        if std::env::var("LIFT_DEBUG_IR").is_ok() {
+            eprintln!("=== Cranelift IR for thunk {} ===", thunk_name);
+            eprintln!("{}", func_ctx.func.display());
+        }
+        self.module
+            .define_function(thunk_func_id, &mut func_ctx)
+            .map_err(|e| {
+                eprintln!("Cranelift IR that failed verification:");
+                eprintln!("{}", func_ctx.func.display());
+                format!("Failed to define thunk {}: {}", thunk_name, e)
+            })?;
+        self.module.clear_context(&mut func_ctx);
+        Ok(())
+    }
+
     /// Indirect function call: load a function pointer from a variable
     /// (typically a Fn-typed parameter) and emit `call_indirect` against a
     /// signature derived from the Fn type. Args bind positionally — Fn
@@ -755,38 +949,52 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             ));
         }
 
-        // Load the function pointer from the variable's stack slot.
+        // Load the closure pointer from the variable's stack slot. The
+        // variable's value is now a `*mut LiftClosure` (Fn-typed values
+        // are heap-allocated closure records that wrap a thunk pointer
+        // plus captured-environment values).
         let var_info = variables
             .get(fn_var_name)
             .ok_or_else(|| format!("Indirect call: variable {fn_var_name} not found"))?;
-        let fn_ptr = builder
-            .ins()
-            .stack_load(var_info.cranelift_type, var_info.slot, 0);
+        let closure_ptr =
+            builder
+                .ins()
+                .stack_load(var_info.cranelift_type, var_info.slot, 0);
 
-        // Build the Cranelift signature matching the Fn type. Pointer width
-        // is I64 on x86_64.
-        let mut sig = builder.func.dfg.signatures.iter().next().map(|(_, s)| s.clone())
-            .unwrap_or_else(|| {
-                cranelift::prelude::Signature::new(cranelift_codegen::isa::CallConv::SystemV)
-            });
-        sig.params.clear();
-        sig.returns.clear();
+        // Load fn_ptr from the closure (via the runtime helper, which also
+        // null-guards). The thunk's signature is `(closure*, visible...) -> R`.
+        let get_fn_ref = *runtime_funcs
+            .get("lift_closure_get_fn")
+            .ok_or("lift_closure_get_fn not declared")?;
+        let call = builder.ins().call(get_fn_ref, &[closure_ptr]);
+        let fn_ptr = builder.inst_results(call)[0];
+
+        // Build the indirect-call signature: (closure*, visible_params...) -> ret.
+        // Reuse the calling convention of the enclosing function — same conv
+        // is used for every JIT-emitted lambda body and thunk in this module.
+        let pointer_type = builder.func.dfg.value_type(closure_ptr);
+        let call_conv = builder.func.signature.call_conv;
+        let mut sig = cranelift::prelude::Signature::new(call_conv);
+        sig.params.push(AbiParam::new(pointer_type));
         for pt in param_types {
             let resolved = Self::resolve_type_alias(pt, symbols);
-            sig.params.push(AbiParam::new(
-                Self::data_type_to_cranelift_type(&resolved, types::I64),
-            ));
+            sig.params.push(AbiParam::new(Self::data_type_to_cranelift_type(
+                &resolved,
+                pointer_type,
+            )));
         }
         let resolved_ret = Self::resolve_type_alias(return_type, symbols);
         if !matches!(resolved_ret, DataType::Unit) {
-            sig.returns.push(AbiParam::new(
-                Self::data_type_to_cranelift_type(&resolved_ret, types::I64),
-            ));
+            sig.returns.push(AbiParam::new(Self::data_type_to_cranelift_type(
+                &resolved_ret,
+                pointer_type,
+            )));
         }
         let sig_ref = builder.import_signature(sig);
 
         // Compile each argument in declaration order.
-        let mut arg_values = Vec::with_capacity(args.len());
+        let mut arg_values: Vec<Value> = Vec::with_capacity(1 + args.len());
+        arg_values.push(closure_ptr);
         for arg in args {
             let v = Self::compile_expr_static(
                 builder,
@@ -794,7 +1002,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             )?
@@ -805,6 +1012,20 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         }
 
         let call = builder.ins().call_indirect(sig_ref, fn_ptr, &arg_values);
+
+        // Release owned-temp heap args after the indirect call (caller-owned-
+        // temp convention). arg_values[0] is the closure pointer (borrowed),
+        // visible args are at +1.
+        for (i, arg) in args.iter().enumerate() {
+            if Self::is_owned_temporary(&arg.value) {
+                let pt = &param_types[i];
+                let resolved = Self::resolve_type_alias(pt, symbols);
+                if crate::compile_types::is_heap_type(&resolved) {
+                    Self::emit_release(builder, arg_values[i + 1], &resolved, runtime_funcs)?;
+                }
+            }
+        }
+
         let results = builder.inst_results(call);
         if results.is_empty() {
             Ok(None)

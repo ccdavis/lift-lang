@@ -71,16 +71,23 @@ pub fn determine_type_with_symbols(
             let ufcs_receiver = args.first().filter(|a| a.name == "self").map(|a| &a.value);
 
             // Look up function return type from symbol table.
-            let raw_return_type = symbols.get_symbol_value(index).and_then(|fn_expr| {
-                match fn_expr {
+            let raw_return_type = symbols
+                .get_symbol_value(index)
+                .and_then(|fn_expr| match fn_expr {
                     Expr::DefineFunction { value, .. } => match value.as_ref() {
                         Expr::Lambda { value: func, .. } => Some(func.return_type.clone()),
                         _ => None,
                     },
                     Expr::Lambda { value: func, .. } => Some(func.return_type.clone()),
                     _ => None,
-                }
-            });
+                })
+                // Fallback: indirect calls through Fn-typed variables / parameters.
+                // Their compile-time symbol value isn't a Lambda/DefineFunction, but
+                // the symbol *type* carries the return type.
+                .or_else(|| match symbols.get_symbol_type(index) {
+                    Some(DataType::Fn { return_type, .. }) => Some(*return_type),
+                    _ => None,
+                });
 
             // Builtins like first/last live at index (0,0) and have no symbol entry,
             // so raw_return_type is None — treat that as Unsolved for UFCS inference.

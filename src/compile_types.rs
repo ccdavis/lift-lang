@@ -51,6 +51,7 @@ pub fn is_heap_type(data_type: &DataType) -> bool {
             | DataType::Set(_)
             | DataType::Enum(_)
             | DataType::Struct(_)
+            | DataType::Fn { .. }
     )
 }
 

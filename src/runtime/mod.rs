@@ -11,8 +11,10 @@
 // - `maps`     — LiftMap + MapKey + map ops + map methods
 // - `range`    — LiftRange + range ops + range output
 // - `structs`  — LiftStruct + struct ops + struct equality
+// - `closure`  — LiftClosure (refcount + thunk pointer + captures)
 // - `output`   — `lift_output_*` and the shared format_*_inline helpers
 
+mod closure;
 mod lists;
 mod maps;
 mod output;
@@ -20,6 +22,7 @@ mod range;
 mod strings;
 mod structs;
 
+pub use closure::*;
 pub use lists::*;
 pub use maps::*;
 pub use output::*;
@@ -39,6 +42,7 @@ pub const TYPE_LIST: i8 = 4;
 pub const TYPE_MAP: i8 = 5;
 pub const TYPE_RANGE: i8 = 6;
 pub const TYPE_STRUCT: i8 = 7;
+pub const TYPE_CLOSURE: i8 = 8;
 
 /// True when the type tag denotes a heap-allocated, refcounted value.
 pub(crate) fn is_heap_type_tag(tag: i8) -> bool {
@@ -61,6 +65,7 @@ pub(crate) unsafe fn retain_heap_value(val: i64, type_tag: i8) {
         TYPE_MAP => lift_map_retain(val as *mut LiftMap),
         TYPE_RANGE => lift_range_retain(val as *mut LiftRange),
         TYPE_STRUCT => lift_struct_retain(val as *mut LiftStruct),
+        TYPE_CLOSURE => lift_closure_retain(val as *mut LiftClosure),
         _ => {}
     }
 }
@@ -73,6 +78,7 @@ pub(crate) unsafe fn release_heap_value(val: i64, type_tag: i8) {
         TYPE_MAP => lift_map_release(val as *mut LiftMap),
         TYPE_RANGE => lift_range_release(val as *mut LiftRange),
         TYPE_STRUCT => lift_struct_release(val as *mut LiftStruct),
+        TYPE_CLOSURE => lift_closure_release(val as *mut LiftClosure),
         _ => {}
     }
 }
