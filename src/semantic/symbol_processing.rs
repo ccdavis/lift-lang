@@ -93,7 +93,7 @@ pub fn add_symbols(
         } => {
             // First check if this is actually a struct literal (Type(field: value, ...))
             // rather than a function call
-            if let Some(DataType::Struct { .. }) = symbols.lookup_type(fn_name, _current_scope_id) {
+            if let Some(DataType::Struct(_)) = symbols.lookup_type(fn_name, _current_scope_id) {
                 // This is a struct literal! Transform Call → StructLiteral
                 // Process field values
                 let mut field_pairs = Vec::new();

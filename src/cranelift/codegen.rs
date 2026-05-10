@@ -424,7 +424,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             DataType::List { .. } => "lift_list_retain",
             DataType::Map { .. } => "lift_map_retain",
             DataType::Range(_) => "lift_range_retain",
-            DataType::Struct { .. } => "lift_struct_retain",
+            DataType::Struct(_) => "lift_struct_retain",
             _ => return Ok(()), // Not a heap type
         };
         if let Some(func_ref) = runtime_funcs.get(func_name) {
@@ -445,7 +445,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             DataType::List { .. } => "lift_list_release",
             DataType::Map { .. } => "lift_map_release",
             DataType::Range(_) => "lift_range_release",
-            DataType::Struct { .. } => "lift_struct_release",
+            DataType::Struct(_) => "lift_struct_release",
             _ => return Ok(()), // Not a heap type
         };
         if let Some(func_ref) = runtime_funcs.get(func_name) {

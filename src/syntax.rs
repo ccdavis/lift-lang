@@ -68,11 +68,18 @@ pub enum DataType {
     },
     Set(Box<DataType>),
     Enum(Vec<String>),
-    Struct {
-        name: String,
-        fields: Vec<Param>,
-    },
+    /// Boxed so the variant payload is one pointer instead of String + Vec<Param>
+    /// (~48 bytes). Without the box, this variant inflated `DataType` to 48 B
+    /// and `Expr` to 144 B (vs 32/112 before), and the interpreter — which
+    /// clones `Expr` constantly — got ~40% slower on heavy workloads.
+    Struct(Box<StructDef>),
     TypeRef(String), // Reference to a user-defined type
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructDef {
+    pub name: String,
+    pub fields: Vec<Param>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

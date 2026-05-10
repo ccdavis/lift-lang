@@ -333,7 +333,8 @@ pub fn typecheck(
 
             // 4. Verify it's a struct and get field type
             let field_type = match resolved_type {
-                DataType::Struct { fields, .. } => fields
+                DataType::Struct(def) => def
+                    .fields
                     .iter()
                     .find(|p| p.name == *field_name)
                     .map(|p| p.data_type.clone())
@@ -945,7 +946,7 @@ pub fn typecheck(
 
             // Extract field definitions from the struct type
             let expected_fields = match struct_def {
-                DataType::Struct { fields, .. } => fields,
+                DataType::Struct(def) => def.fields,
                 _ => {
                     return Err(CompileError::typecheck(
                         &format!("{} is not a struct type", type_name),
@@ -1030,9 +1031,9 @@ pub fn typecheck(
 
             // 3. Verify it's a struct and get field type
             match resolved_type {
-                DataType::Struct { fields: params, .. } => {
+                DataType::Struct(def) => {
                     // 4. Find the field and return its type
-                    params
+                    def.fields
                         .iter()
                         .find(|p| p.name == *field_name)
                         .map(|p| p.data_type.clone())
@@ -1083,27 +1084,20 @@ fn types_compatible(t1: &DataType, t2: &DataType) -> bool {
             true
         }
         // Struct compatibility - check field names and types match
-        (
-            DataType::Struct {
-                fields: params1, ..
-            },
-            DataType::Struct {
-                fields: params2, ..
-            },
-        ) => {
-            if params1.len() != params2.len() {
+        (DataType::Struct(d1), DataType::Struct(d2)) => {
+            if d1.fields.len() != d2.fields.len() {
                 return false;
             }
             // Check that all field names and types match (order matters)
-            params1.iter().zip(params2.iter()).all(|(p1, p2)| {
+            d1.fields.iter().zip(d2.fields.iter()).all(|(p1, p2)| {
                 p1.name == p2.name && types_compatible(&p1.data_type, &p2.data_type)
             })
         }
         // TypeRef compatibility - same name means compatible
         (DataType::TypeRef(name1), DataType::TypeRef(name2)) => name1 == name2,
         // TypeRef ↔ Struct compatibility
-        (DataType::TypeRef(name), DataType::Struct { name: sname, .. })
-        | (DataType::Struct { name: sname, .. }, DataType::TypeRef(name)) => name == sname,
+        (DataType::TypeRef(name), DataType::Struct(def))
+        | (DataType::Struct(def), DataType::TypeRef(name)) => *name == def.name,
         _ => false,
     }
 }
