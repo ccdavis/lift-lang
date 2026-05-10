@@ -64,9 +64,14 @@ pub fn determine_type_with_symbols(
             }
         }
 
-        Expr::Call { index, .. } => {
-            // Look up function return type
-            if let Some(fn_expr) = symbols.get_symbol_value(index) {
+        Expr::Call { index, args, .. } => {
+            // For UFCS calls (first arg is named "self"), infer the return type
+            // from the receiver — same logic as MethodCall — so methods that
+            // return Unsolved (first/last) or List<Unsolved> (slice/reverse) work.
+            let ufcs_receiver = args.first().filter(|a| a.name == "self").map(|a| &a.value);
+
+            // Look up function return type from symbol table.
+            let raw_return_type = symbols.get_symbol_value(index).and_then(|fn_expr| {
                 match fn_expr {
                     Expr::DefineFunction { value, .. } => match value.as_ref() {
                         Expr::Lambda { value: func, .. } => Some(func.return_type.clone()),
@@ -75,8 +80,46 @@ pub fn determine_type_with_symbols(
                     Expr::Lambda { value: func, .. } => Some(func.return_type.clone()),
                     _ => None,
                 }
+            });
+
+            // Builtins like first/last live at index (0,0) and have no symbol entry,
+            // so raw_return_type is None — treat that as Unsolved for UFCS inference.
+            let return_type = match (raw_return_type, ufcs_receiver) {
+                (Some(t), _) => t,
+                (None, Some(_)) => DataType::Unsolved,
+                (None, None) => return None,
+            };
+
+            if let Some(receiver) = ufcs_receiver {
+                match return_type {
+                    DataType::Unsolved => {
+                        if let Some(receiver_type_raw) =
+                            determine_type_with_symbols(receiver, symbols, _scope)
+                        {
+                            let receiver_type = resolve_type_alias(&receiver_type_raw, symbols);
+                            if let DataType::List { element_type } = receiver_type {
+                                return Some(*element_type);
+                            }
+                        }
+                        Some(DataType::Unsolved)
+                    }
+                    DataType::List { ref element_type }
+                        if matches!(**element_type, DataType::Unsolved) =>
+                    {
+                        if let Some(receiver_type_raw) =
+                            determine_type_with_symbols(receiver, symbols, _scope)
+                        {
+                            let receiver_type = resolve_type_alias(&receiver_type_raw, symbols);
+                            if let DataType::List { element_type } = receiver_type {
+                                return Some(DataType::List { element_type });
+                            }
+                        }
+                        Some(return_type)
+                    }
+                    _ => Some(return_type),
+                }
             } else {
-                None
+                Some(return_type)
             }
         }
 

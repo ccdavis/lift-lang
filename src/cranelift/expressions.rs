@@ -535,7 +535,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         let result_slot = if produces_value {
             Some(builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
-                8, // 8 bytes for I64
+                8, // 8 bytes covers I64, F64, and pointers
                 0,
             )))
         } else {
@@ -560,8 +560,14 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             variables,
         )?;
 
+        // Track the actual value type (I64, F64, etc.) so the load matches the stores.
+        // Both branches must agree (typechecker enforces this); we capture from the first
+        // branch that produces a value.
+        let mut result_type: Option<types::Type> = None;
+
         if produces_value {
             let then_result = then_val.unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+            result_type = Some(builder.func.dfg.value_type(then_result));
             builder
                 .ins()
                 .stack_store(then_result, result_slot.unwrap(), 0);
@@ -582,6 +588,9 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
 
         if produces_value {
             let else_result = else_val.unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+            if result_type.is_none() {
+                result_type = Some(builder.func.dfg.value_type(else_result));
+            }
             builder
                 .ins()
                 .stack_store(else_result, result_slot.unwrap(), 0);
@@ -593,9 +602,10 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         builder.seal_block(merge_block);
 
         if produces_value {
+            let load_type = result_type.unwrap_or(types::I64);
             let result = builder
                 .ins()
-                .stack_load(types::I64, result_slot.unwrap(), 0);
+                .stack_load(load_type, result_slot.unwrap(), 0);
             Ok(Some(result))
         } else {
             Ok(None)
@@ -632,7 +642,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         .ok_or("While condition must produce a value")?;
 
         builder.ins().brif(cond_val, loop_body, &[], loop_exit, &[]);
-        builder.seal_block(loop_header);
 
         // Loop body: execute body and jump back to header
         builder.switch_to_block(loop_body);
@@ -646,6 +655,12 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         )?;
         builder.ins().jump(loop_header, &[]);
         builder.seal_block(loop_body);
+
+        // loop_header has two predecessors: the initial jump (line 630) and the
+        // back-edge from loop_body (just emitted). Both are now declared, so it
+        // is safe to seal. Sealing earlier causes Cranelift's SSA builder to
+        // panic when the back-edge tries to declare a new predecessor.
+        builder.seal_block(loop_header);
 
         // Exit block
         builder.switch_to_block(loop_exit);

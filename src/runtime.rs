@@ -993,7 +993,7 @@ unsafe fn format_struct_inline(ptr: *const LiftStruct) {
         return;
     }
     let s = &*ptr;
-    print!("{} {{", s.type_name);
+    print!("{} {{ ", s.type_name);
 
     // Sort fields by name for consistent output
     let mut field_names: Vec<&String> = s.fields.keys().collect();
@@ -1001,13 +1001,13 @@ unsafe fn format_struct_inline(ptr: *const LiftStruct) {
 
     for (i, field_name) in field_names.iter().enumerate() {
         if i > 0 {
-            print!(",");
+            print!(", ");
         }
         let field_value = &s.fields[*field_name];
-        print!("{}:", field_name);
+        print!("{}: ", field_name);
         format_value_inline(field_value.value, field_value.type_tag);
     }
-    print!("}}");
+    print!(" }}");
 }
 
 /// Output a struct (pretty-print with trailing space)
