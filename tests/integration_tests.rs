@@ -726,10 +726,17 @@ fn test_lt_file_mandelbrot_computed() {
 
 #[test]
 fn test_lt_file_recursion_depth() {
-    // Test that recursion works for reasonable depths
-    let result = run_lift_file("tests/test_recursion_depth.lt").unwrap();
-    // Should return 0 after counting down from 30
-    assert_eq!(result, Expr::Literal(LiteralData::Int(0)));
+    // Run on a thread with a larger stack to support deep recursion
+    // (Expr contains Rc so isn't Send - compare as string inside the thread)
+    let builder = std::thread::Builder::new().stack_size(64 * 1024 * 1024);
+    let handle = builder
+        .spawn(|| {
+            let result = run_lift_file("tests/test_recursion_depth.lt").unwrap();
+            // Should return 0 after counting down from 30
+            assert_eq!(result, Expr::Literal(LiteralData::Int(0)));
+        })
+        .unwrap();
+    handle.join().unwrap();
 }
 
 #[test]

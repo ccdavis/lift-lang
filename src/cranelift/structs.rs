@@ -114,7 +114,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 | DataType::List { .. }
                 | DataType::Map { .. }
                 | DataType::Range(_)
-                | DataType::Struct(_) => {
+                | DataType::Struct { .. } => {
                     // Already I64 (integers, booleans, and pointers)
                     field_val_raw
                 }
@@ -197,7 +197,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         let expr_type = crate::semantic::determine_type_with_symbols(expr, symbols, 0);
         if let Some(ref et) = expr_type {
             let resolved = Self::resolve_type_alias(et, symbols);
-            if let crate::syntax::DataType::Struct(params) = resolved {
+            if let crate::syntax::DataType::Struct { fields: params, .. } = resolved {
                 if let Some(param) = params.iter().find(|p| p.name == field_name) {
                     let field_type = Self::resolve_type_alias(&param.data_type, symbols);
                     if matches!(field_type, crate::syntax::DataType::Flt) {
@@ -285,7 +285,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             | DataType::List { .. }
             | DataType::Map { .. }
             | DataType::Range(_)
-            | DataType::Struct(_) => new_val_raw,
+            | DataType::Struct { .. } => new_val_raw,
             _ => new_val_raw,
         };
 

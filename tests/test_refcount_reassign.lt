@@ -1,0 +1,8 @@
+// Test refcounting with reassignment
+let var x = 'first';
+output(x);
+x := 'second';
+output(x);
+x := 'third';
+output(x);
+0

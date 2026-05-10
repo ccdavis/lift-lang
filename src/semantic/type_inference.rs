@@ -273,7 +273,7 @@ pub fn determine_type_with_symbols(
 
             // Extract field type from struct
             match resolved_type {
-                DataType::Struct(params) => params
+                DataType::Struct { fields: params, .. } => params
                     .iter()
                     .find(|p| p.name == *field_name)
                     .map(|p| p.data_type.clone()),

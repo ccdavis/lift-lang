@@ -63,10 +63,11 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 // Get pointer to the stack slot
                 let str_ptr = builder.ins().stack_addr(types::I64, slot, 0);
 
-                // Call lift_str_new to create a heap-allocated string
+                // Call lift_str_literal to get an immortal pooled string
+                // (deduplicated, no refcount overhead)
                 let func_ref = runtime_funcs
-                    .get("lift_str_new")
-                    .ok_or_else(|| "Runtime function lift_str_new not found".to_string())?;
+                    .get("lift_str_literal")
+                    .ok_or_else(|| "Runtime function lift_str_literal not found".to_string())?;
                 let inst = builder.ins().call(*func_ref, &[str_ptr]);
                 let result = builder.inst_results(inst)[0];
 
@@ -259,8 +260,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         }
 
         // Handle struct comparison (only Eq and Neq supported)
-        let is_struct_op = matches!(left_type, Some(DataType::Struct(_)))
-            || matches!(right_type, Some(DataType::Struct(_)));
+        let is_struct_op = matches!(left_type, Some(DataType::Struct { .. }))
+            || matches!(right_type, Some(DataType::Struct { .. }));
         if is_struct_op && matches!(op, Operator::Eq | Operator::Neq) {
             let left_val = Self::compile_expr_static(
                 builder,
@@ -694,7 +695,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 DataType::Range(_) => ("lift_output_range", false),
                 DataType::List { .. } => ("lift_output_list", false),
                 DataType::Map { .. } => ("lift_output_map", false),
-                DataType::Struct(_) => ("lift_output_struct", false),
+                DataType::Struct { .. } => ("lift_output_struct", false),
                 _ => {
                     return Err(format!(
                         "Output not yet supported for type: {:?}",

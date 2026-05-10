@@ -1,0 +1,22 @@
+// Test temporary value cleanup
+// Without temp cleanup, inline heap values would leak
+
+// 1. String concat temporaries
+let result = 'hello' + ' ' + 'world';
+output(result);
+
+// 2. Output of temporary expressions
+output('inline' + ' string');
+
+// 3. String literal in output
+output('direct literal');
+
+// 4. Method result in output (built-in methods)
+let text = 'hello';
+output(text.upper());
+
+// 5. Chained string operations
+let greeting = 'hi' + ' there';
+output(greeting);
+
+0

@@ -1,0 +1,11 @@
+type Node = struct(
+    value: Int,
+    next: List of Int
+);
+
+function struct_leak(): Int {
+    let n = Node(value: 1, next: [1, 2, 3]);
+    n.value
+};
+
+output(struct_leak());

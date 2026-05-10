@@ -903,6 +903,58 @@ fn interpret_binary(
                 | (Expr::Literal(l_data), Expr::Literal(r_data)) => {
                     result = l_data.apply_binary_operator(r_data, op);
                 }
+                // Handle list concatenation for Variable × Variable
+                (
+                    Expr::RuntimeList {
+                        data_type: dt1,
+                        data: data1,
+                    },
+                    Expr::RuntimeList {
+                        data_type: _dt2,
+                        data: data2,
+                    },
+                ) if matches!(op, Operator::Add) => {
+                    let mut new_data = Vec::with_capacity(data1.len() + data2.len());
+                    new_data.extend(data1.iter().cloned());
+                    new_data.extend(data2.iter().cloned());
+                    result = Ok(Expr::RuntimeList {
+                        data_type: dt1.clone(),
+                        data: new_data,
+                    });
+                }
+                // Handle struct comparison for Variable × Variable
+                (
+                    Expr::RuntimeStruct {
+                        type_name: type1,
+                        fields: fields1,
+                    },
+                    Expr::RuntimeStruct {
+                        type_name: type2,
+                        fields: fields2,
+                    },
+                ) if matches!(op, Operator::Eq | Operator::Neq) => {
+                    let structs_equal = if type1 != type2 {
+                        false
+                    } else if fields1.len() != fields2.len() {
+                        false
+                    } else {
+                        fields1.iter().all(|(field_name, field_value1)| {
+                            if let Some(field_value2) = fields2.get(field_name) {
+                                compare_exprs_for_equality(field_value1, field_value2)
+                            } else {
+                                false
+                            }
+                        })
+                    };
+
+                    let comparison_result = if matches!(op, Operator::Eq) {
+                        structs_equal
+                    } else {
+                        !structs_equal
+                    };
+
+                    result = Ok(Expr::RuntimeData(LiteralData::Bool(comparison_result)));
+                }
                 _ => {
                     let msg = format!(
                         "Variables must contain literal values for binary operations. Got {:?} and {:?}",
@@ -994,6 +1046,25 @@ fn interpret_binary(
                             error = Some(RuntimeError::new(&msg, None, None));
                         }
                     }
+                }
+                // Handle list concatenation with +
+                (
+                    Expr::RuntimeList {
+                        data_type: dt1,
+                        data: data1,
+                    },
+                    Expr::RuntimeList {
+                        data_type: _dt2,
+                        data: data2,
+                    },
+                ) if matches!(op, Operator::Add) => {
+                    let mut new_data = Vec::with_capacity(data1.len() + data2.len());
+                    new_data.extend(data1.iter().cloned());
+                    new_data.extend(data2.iter().cloned());
+                    result = Ok(Expr::RuntimeList {
+                        data_type: dt1.clone(),
+                        data: new_data,
+                    });
                 }
                 _ => {
                     let msg = format!(

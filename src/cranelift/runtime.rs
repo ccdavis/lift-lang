@@ -93,6 +93,17 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         self.runtime_funcs
             .insert("lift_str_new".to_string(), func_id);
 
+        // lift_str_literal(*const c_char) -> *mut c_char (immortal pooled string)
+        let mut sig = self.module.make_signature();
+        sig.params.push(AbiParam::new(pointer_type));
+        sig.returns.push(AbiParam::new(pointer_type));
+        let func_id = self
+            .module
+            .declare_function("lift_str_literal", cranelift_module::Linkage::Import, &sig)
+            .map_err(|e| format!("Failed to declare lift_str_literal: {}", e))?;
+        self.runtime_funcs
+            .insert("lift_str_literal".to_string(), func_id);
+
         // lift_str_concat(*const c_char, *const c_char) -> *mut c_char
         let mut sig = self.module.make_signature();
         sig.params.push(AbiParam::new(pointer_type));

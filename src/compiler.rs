@@ -29,6 +29,7 @@ impl JITCompiler {
         builder.symbol("lift_output_list", runtime::lift_output_list as *const u8);
         builder.symbol("lift_output_map", runtime::lift_output_map as *const u8);
         builder.symbol("lift_str_new", runtime::lift_str_new as *const u8);
+        builder.symbol("lift_str_literal", runtime::lift_str_literal as *const u8);
         builder.symbol("lift_str_concat", runtime::lift_str_concat as *const u8);
         builder.symbol("lift_str_len", runtime::lift_str_len as *const u8);
         builder.symbol("lift_str_eq", runtime::lift_str_eq as *const u8);
@@ -162,6 +163,11 @@ impl JITCompiler {
         // Cast to function pointer and execute
         let main_fn = unsafe { std::mem::transmute::<_, fn() -> i64>(code) };
         let result = main_fn();
+
+        // Clean up the immortal string pool after execution
+        unsafe {
+            runtime::lift_str_pool_cleanup();
+        }
 
         Ok(result)
     }

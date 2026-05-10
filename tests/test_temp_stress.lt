@@ -1,0 +1,32 @@
+// Stress test: many temporary allocations that should all be cleaned up
+
+// Map with string keys (keys are created as temporaries, map copies content)
+let m = #{'hello': 1, 'world': 2, 'foo': 3};
+output(m);
+
+// String concat chain (each intermediate is a temporary)
+let long = 'a' + 'b' + 'c' + 'd' + 'e';
+output(long);
+
+// Method on variable (receiver not temp, result is temp stored in variable)
+let upper = 'hello'.upper();
+output(upper);
+
+// Loop creating many temporaries
+let var i = 0;
+let var s = 'start';
+while i < 100 {
+    s := 'iter' + 'ation';
+    i := i + 1
+};
+output(s);
+
+// List of strings freed properly
+let words = ['alpha', 'beta', 'gamma', 'delta'];
+output(words);
+
+// Nested: list access then method
+let w = words[0];
+output(w);
+
+0

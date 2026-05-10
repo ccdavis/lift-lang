@@ -1,9 +1,28 @@
 // Runtime library for Lift compiler
 // These functions are called from JIT-compiled code to handle heap-allocated types
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::os::raw::c_char;
 
 use std::alloc::{self, Layout};
+
+// ============================================================================
+// String Literal Pool (Immortal Strings)
+// ============================================================================
+//
+// String literals are deduplicated and stored with a sentinel refcount (i64::MIN).
+// Retain/release are no-ops for these strings, eliminating all refcount overhead
+// for the most common string type. The pool lives for the program's lifetime.
+//
+// Uses thread-local storage for zero synchronization overhead (Lift is single-threaded).
+
+/// Sentinel refcount value marking an immortal (never-freed) string.
+const IMMORTAL_REFCOUNT: i64 = i64::MIN;
+
+thread_local! {
+    static STRING_POOL: RefCell<HashMap<Vec<u8>, *mut c_char>> = RefCell::new(HashMap::new());
+}
 
 // ============================================================================
 // Reference Counting Infrastructure for Strings
@@ -38,7 +57,11 @@ pub unsafe extern "C" fn lift_str_retain(ptr: *mut c_char) {
     if ptr.is_null() {
         return;
     }
-    *rc_string_header(ptr) += 1;
+    let rc = rc_string_header(ptr);
+    if *rc < 0 {
+        return; // Immortal string — skip refcount
+    }
+    *rc += 1;
 }
 
 #[no_mangle]
@@ -47,6 +70,9 @@ pub unsafe extern "C" fn lift_str_release(ptr: *mut c_char) {
         return;
     }
     let rc = rc_string_header(ptr);
+    if *rc < 0 {
+        return; // Immortal string — skip refcount
+    }
     *rc -= 1;
     if *rc <= 0 {
         let c_str = std::ffi::CStr::from_ptr(ptr);
@@ -55,6 +81,57 @@ pub unsafe extern "C" fn lift_str_release(ptr: *mut c_char) {
         let layout = Layout::from_size_align(total, 8).unwrap();
         alloc::dealloc((ptr as *mut u8).sub(8), layout);
     }
+}
+
+/// Create or retrieve an immortal string literal from the pool.
+/// Identical literals share the same allocation. Retain/release are no-ops.
+/// Hot path does zero allocations (slice-based lookup).
+#[no_mangle]
+pub unsafe extern "C" fn lift_str_literal(ptr: *const c_char) -> *mut c_char {
+    if ptr.is_null() {
+        return std::ptr::null_mut();
+    }
+    // Build a byte slice directly from the pointer — no allocation
+    let c_str = std::ffi::CStr::from_ptr(ptr);
+    let key_bytes = c_str.to_bytes(); // &[u8], no null terminator, no alloc
+    let bytes_with_nul = c_str.to_bytes_with_nul();
+
+    STRING_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+
+        // Hot path: lookup by &[u8] slice — Vec<u8> implements Borrow<[u8]>
+        if let Some(&existing) = pool.get(key_bytes) {
+            return existing;
+        }
+
+        // Cold path: first occurrence — allocate the immortal string
+        let total = 8 + bytes_with_nul.len(); // refcount + data with null terminator
+        let layout = Layout::from_size_align(total, 8).unwrap();
+        let raw = alloc::alloc(layout);
+        if raw.is_null() {
+            return std::ptr::null_mut();
+        }
+        *(raw as *mut i64) = IMMORTAL_REFCOUNT;
+        std::ptr::copy_nonoverlapping(bytes_with_nul.as_ptr(), raw.add(8), bytes_with_nul.len());
+        let result = raw.add(8) as *mut c_char;
+        pool.insert(key_bytes.to_vec(), result); // Only allocate key Vec on miss
+        result
+    })
+}
+
+/// Free all immortal string literals. Call after JIT execution is complete.
+#[no_mangle]
+pub unsafe extern "C" fn lift_str_pool_cleanup() {
+    STRING_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        for (_key, ptr) in pool.drain() {
+            let c_str = std::ffi::CStr::from_ptr(ptr);
+            let len = c_str.to_bytes_with_nul().len();
+            let total = 8 + len;
+            let layout = Layout::from_size_align(total, 8).unwrap();
+            alloc::dealloc((ptr as *mut u8).sub(8), layout);
+        }
+    });
 }
 
 // Type tags for collection elements
@@ -514,8 +591,6 @@ pub unsafe extern "C" fn lift_list_release(list: *mut LiftList) {
 // ============================================================================
 // Map Functions (integer keys to integer values)
 // ============================================================================
-
-use std::collections::HashMap;
 
 /// Map key that properly handles different types with correct equality/hashing
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]

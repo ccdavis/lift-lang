@@ -196,7 +196,14 @@ pub(crate) fn types_compatible(t1: &DataType, t2: &DataType) -> bool {
             true
         }
         // Struct compatibility - check field names and types match
-        (DataType::Struct(params1), DataType::Struct(params2)) => {
+        (
+            DataType::Struct {
+                fields: params1, ..
+            },
+            DataType::Struct {
+                fields: params2, ..
+            },
+        ) => {
             if params1.len() != params2.len() {
                 return false;
             }
@@ -207,6 +214,9 @@ pub(crate) fn types_compatible(t1: &DataType, t2: &DataType) -> bool {
         }
         // TypeRef compatibility - same name means compatible
         (DataType::TypeRef(name1), DataType::TypeRef(name2)) => name1 == name2,
+        // TypeRef ↔ Struct compatibility - a TypeRef matching a Struct's name
+        (DataType::TypeRef(name), DataType::Struct { name: sname, .. })
+        | (DataType::Struct { name: sname, .. }, DataType::TypeRef(name)) => name == sname,
         _ => false,
     }
 }
