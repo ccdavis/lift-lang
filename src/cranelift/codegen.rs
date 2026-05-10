@@ -27,6 +27,13 @@ pub struct CodeGenerator<'a, M: Module> {
     // function name (e.g. `__lambda_0`). Populated in compile_program after
     // walking the AST; consumed by Lambda-as-value compilation in Phase 3.
     pub(super) anonymous_lambdas: HashMap<usize, String>,
+
+    // Closure-capture table: function name → its (capture_name, capture_type)
+    // hidden parameters. Populated in compile_program by free-variable
+    // analysis + transitive-capture fixed-point. compile_user_function
+    // appends these to each function's signature; compile_function_call
+    // appends the corresponding values at every call site.
+    pub(super) function_captures: HashMap<String, Vec<(String, DataType)>>,
 }
 
 impl<'a, M: Module> CodeGenerator<'a, M> {
@@ -41,6 +48,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             runtime_funcs: HashMap::new(),
             function_refs: HashMap::new(),
             anonymous_lambdas: HashMap::new(),
+            function_captures: HashMap::new(),
         }
     }
 
@@ -50,20 +58,11 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         expr: &Expr,
         symbols: &SymbolTable,
     ) -> Result<FuncId, String> {
-        // PREPROCESSING STEP: Collect and compile all user-defined functions first
+        // PREPROCESSING STEP: Collect named functions and anonymous lambdas
+        // first (we need their bodies to do capture analysis BEFORE compiling).
         let mut function_defs = Vec::new();
         self.collect_function_definitions(expr, &mut function_defs);
 
-        // Compile each function definition
-        for (fn_name, lambda_expr) in function_defs {
-            self.compile_user_function(fn_name, lambda_expr, symbols)?;
-        }
-
-        // Phase 1+2 of HOF support: collect anonymous lambdas (e.g. lambdas
-        // passed as arguments or stored in lets), give each a generated name,
-        // and compile each as a regular function. Cloning into an owned Vec
-        // first so we don't double-borrow `self` (collect needs `&self`,
-        // compile_user_function needs `&mut self`).
         let mut anon: Vec<(String, Expr, usize)> = Vec::new();
         {
             let mut tmp: Vec<(String, &Expr, usize)> = Vec::new();
@@ -76,6 +75,103 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         for (name, _, env) in &anon {
             self.anonymous_lambdas.insert(*env, name.clone());
         }
+
+        // CAPTURE ANALYSIS: compute the closure environment for every
+        // function (named + anonymous) before any of them are compiled, so
+        // each function's signature already knows which extra hidden
+        // parameters it needs and every call site can pass them.
+        //
+        // Pass 1: direct captures.
+        let mut all_captures: HashMap<String, Vec<String>> = HashMap::new();
+        for (fn_name, lambda_expr) in &function_defs {
+            if let Expr::Lambda { value: func, .. } = lambda_expr {
+                all_captures.insert(
+                    fn_name.to_string(),
+                    Self::find_direct_captured_variables(func),
+                );
+            }
+        }
+        for (name, lam, _env) in &anon {
+            if let Expr::Lambda { value: func, .. } = lam {
+                all_captures.insert(
+                    name.clone(),
+                    Self::find_direct_captured_variables(func),
+                );
+            }
+        }
+        // Pass 2: iterate to fixed point for transitive captures.
+        loop {
+            let mut changed = false;
+            // Update named functions
+            for (fn_name, lambda_expr) in &function_defs {
+                if let Expr::Lambda { value: func, .. } = lambda_expr {
+                    let new_caps =
+                        Self::find_captured_variables_with_transitive(func, &all_captures);
+                    let old = all_captures.get(*fn_name).cloned().unwrap_or_default();
+                    if new_caps.len() != old.len() || !new_caps.iter().all(|c| old.contains(c)) {
+                        all_captures.insert(fn_name.to_string(), new_caps);
+                        changed = true;
+                    }
+                }
+            }
+            for (name, lam, _env) in &anon {
+                if let Expr::Lambda { value: func, .. } = lam {
+                    let new_caps =
+                        Self::find_captured_variables_with_transitive(func, &all_captures);
+                    let old = all_captures.get(name).cloned().unwrap_or_default();
+                    if new_caps.len() != old.len() || !new_caps.iter().all(|c| old.contains(c)) {
+                        all_captures.insert(name.clone(), new_caps);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // Resolve types for each capture by looking up each name from the
+        // FUNCTION'S OWN environment scope (so reachability walks up the
+        // right chain). Functions defined inside a nested block can capture
+        // that block's locals, which aren't visible from scope 0.
+        let mut env_for_fn: HashMap<String, usize> = HashMap::new();
+        for (fn_name, lambda_expr) in &function_defs {
+            if let Expr::Lambda { environment, .. } = lambda_expr {
+                env_for_fn.insert(fn_name.to_string(), *environment);
+            }
+        }
+        for (name, lam, env) in &anon {
+            let _ = lam; // env is the authoritative scope id
+            env_for_fn.insert(name.clone(), *env);
+        }
+
+        self.function_captures = all_captures
+            .into_iter()
+            .filter_map(|(name, caps)| {
+                if caps.is_empty() {
+                    return None;
+                }
+                // Search from the function's own scope so captures defined in
+                // any enclosing scope (including non-program-level blocks)
+                // resolve correctly.
+                let lookup_scope = env_for_fn.get(&name).copied().unwrap_or(0);
+                let typed: Vec<(String, DataType)> = caps
+                    .into_iter()
+                    .filter_map(|var_name| {
+                        let idx =
+                            symbols.find_index_reachable_from(&var_name, lookup_scope)?;
+                        let ty = symbols.get_symbol_type(&idx)?;
+                        Some((var_name, ty))
+                    })
+                    .collect();
+                Some((name, typed))
+            })
+            .collect();
+
+        // Compile each named function definition
+        for (fn_name, lambda_expr) in function_defs {
+            self.compile_user_function(fn_name, lambda_expr, symbols)?;
+        }
+        // Compile each anonymous lambda
         for (name, lam, _env) in &anon {
             self.compile_user_function(name, lam, symbols)?;
         }
@@ -144,6 +240,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 &runtime_refs,
                 &user_func_refs,
+                &self.function_captures,
                 &mut self.variables,
             )?;
 
@@ -181,6 +278,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         match expr {
@@ -199,6 +298,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 
@@ -210,6 +311,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 
@@ -221,6 +324,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                     symbols,
                     runtime_funcs,
                     user_func_refs,
+
+                    function_captures,
                     variables,
                 )?;
                 Ok(None) // output returns Unit
@@ -233,6 +338,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
             Expr::Block { body, .. } => Self::compile_block_body(
@@ -241,6 +348,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 
@@ -257,6 +366,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 
@@ -267,6 +378,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 
@@ -284,6 +397,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 
@@ -296,6 +411,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 
@@ -307,6 +424,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 
@@ -322,6 +441,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 
@@ -332,6 +453,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 
@@ -342,6 +465,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 
@@ -358,6 +483,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 
@@ -372,6 +499,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 
@@ -382,6 +511,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 
@@ -398,6 +529,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 
@@ -418,6 +551,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             ),
 

@@ -3,7 +3,7 @@
 use super::types::VarInfo;
 use super::CodeGenerator;
 use crate::symboltable::SymbolTable;
-use crate::syntax::{Expr, LiteralData, Operator};
+use crate::syntax::{DataType, Expr, LiteralData, Operator};
 use cranelift::prelude::*;
 use cranelift_codegen::ir::FuncRef;
 use cranelift_module::Module;
@@ -86,6 +86,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         use crate::semantic::determine_type_with_symbols;
@@ -113,6 +115,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("String operation requires non-Unit left operand")?;
@@ -122,6 +126,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("String operation requires non-Unit right operand")?;
@@ -194,6 +200,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("Float operation requires non-Unit left operand")?;
@@ -203,6 +211,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("Float operation requires non-Unit right operand")?;
@@ -269,6 +279,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("Struct comparison requires non-Unit left operand")?;
@@ -278,6 +290,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("Struct comparison requires non-Unit right operand")?;
@@ -320,6 +334,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("Range operation requires non-Unit left operand")?;
@@ -329,6 +345,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or("Range operation requires non-Unit right operand")?;
@@ -349,6 +367,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or("Binary operation requires non-Unit left operand")?;
@@ -358,6 +378,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or("Binary operation requires non-Unit right operand")?;
@@ -430,6 +452,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         let val = Self::compile_expr_static(
@@ -438,6 +462,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or("Unary operation requires non-Unit operand")?;
@@ -466,6 +492,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         use crate::compile_types::is_heap_type;
@@ -481,6 +509,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?;
 
@@ -510,6 +540,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         // Evaluate the condition
@@ -519,6 +551,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or("If condition must produce a value")?;
@@ -566,6 +600,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?;
 
@@ -599,6 +635,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?;
 
@@ -686,6 +724,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         // Create blocks for loop header, body, and exit
@@ -704,6 +744,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or("While condition must produce a value")?;
@@ -718,6 +760,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?;
         builder.ins().jump(loop_header, &[]);
@@ -743,6 +787,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<(), String> {
         use crate::compile_types::is_heap_type;
@@ -764,6 +810,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or_else(|| "Output requires non-Unit expression".to_string())?;

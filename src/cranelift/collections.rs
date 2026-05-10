@@ -3,7 +3,7 @@
 use super::types::{data_type_to_type_tag, VarInfo};
 use super::CodeGenerator;
 use crate::symboltable::SymbolTable;
-use crate::syntax::Expr;
+use crate::syntax::{DataType, Expr};
 use cranelift::prelude::*;
 use cranelift_codegen::ir::FuncRef;
 use cranelift_module::Module;
@@ -17,6 +17,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         use crate::semantic::determine_type_with_symbols;
@@ -63,6 +65,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or_else(|| "List element must produce a value".to_string())?;
@@ -109,6 +113,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         use crate::semantic::determine_type_with_symbols;
@@ -220,6 +226,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or_else(|| "Map value must produce a value".to_string())?;
@@ -271,6 +279,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         use crate::semantic::determine_type_with_symbols;
@@ -283,6 +293,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or("Index requires non-Unit collection")?;
@@ -294,6 +306,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or("Index requires non-Unit index value")?;
@@ -381,6 +395,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         use crate::semantic::determine_type_with_symbols;
@@ -393,6 +409,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or("len() requires non-Unit expression")?;

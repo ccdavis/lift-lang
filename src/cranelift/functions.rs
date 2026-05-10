@@ -4,13 +4,255 @@ use super::types::VarInfo;
 use super::CodeGenerator;
 use crate::compile_types::is_heap_type;
 use crate::symboltable::SymbolTable;
-use crate::syntax::{DataType, Expr};
+use crate::syntax::{DataType, Expr, Function};
 use cranelift::prelude::*;
 use cranelift_codegen::ir::{FuncRef, Type};
 use cranelift_module::Module;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 impl<'a, M: Module> CodeGenerator<'a, M> {
+    // ----- Capture (free variable) analysis ----------------------------------
+    // A function "captures" a variable if it references the variable but doesn't
+    // declare it locally and it isn't one of the function's parameters. We
+    // close over captures at compile time by appending each capture as a
+    // hidden parameter to the function's signature, and by passing the
+    // capture's current value at every call site. Transitive captures
+    // (function A calls B, B captures X → A also needs X) are computed by
+    // iterating to a fixed point.
+
+    /// Walk an expression tree and record every name read as a Variable.
+    fn collect_variable_refs(expr: &Expr, vars: &mut HashSet<String>) {
+        match expr {
+            Expr::Variable { name, .. } => {
+                vars.insert(name.clone());
+            }
+            Expr::Program { body, .. } | Expr::Block { body, .. } => {
+                for e in body {
+                    Self::collect_variable_refs(e, vars);
+                }
+            }
+            Expr::If {
+                cond,
+                then,
+                final_else,
+            } => {
+                Self::collect_variable_refs(cond, vars);
+                Self::collect_variable_refs(then, vars);
+                Self::collect_variable_refs(final_else, vars);
+            }
+            Expr::While { cond, body } => {
+                Self::collect_variable_refs(cond, vars);
+                Self::collect_variable_refs(body, vars);
+            }
+            Expr::Let { value, .. } | Expr::Assign { value, .. } => {
+                Self::collect_variable_refs(value, vars);
+            }
+            Expr::BinaryExpr { left, right, .. } => {
+                Self::collect_variable_refs(left, vars);
+                Self::collect_variable_refs(right, vars);
+            }
+            Expr::UnaryExpr { expr, .. } => {
+                Self::collect_variable_refs(expr, vars);
+            }
+            Expr::Call { args, .. } => {
+                for a in args {
+                    Self::collect_variable_refs(&a.value, vars);
+                }
+            }
+            Expr::MethodCall { receiver, args, .. } => {
+                Self::collect_variable_refs(receiver, vars);
+                for a in args {
+                    Self::collect_variable_refs(&a.value, vars);
+                }
+            }
+            Expr::Output { data } => {
+                for e in data {
+                    Self::collect_variable_refs(e, vars);
+                }
+            }
+            Expr::Len { expr } => Self::collect_variable_refs(expr, vars),
+            Expr::Index { expr, index } => {
+                Self::collect_variable_refs(expr, vars);
+                Self::collect_variable_refs(index, vars);
+            }
+            Expr::ListLiteral { data, .. } => {
+                for e in data {
+                    Self::collect_variable_refs(e, vars);
+                }
+            }
+            Expr::MapLiteral { data, .. } => {
+                for (_k, v) in data {
+                    Self::collect_variable_refs(v, vars);
+                }
+            }
+            Expr::StructLiteral { fields, .. } => {
+                for (_n, v) in fields {
+                    Self::collect_variable_refs(v, vars);
+                }
+            }
+            Expr::FieldAccess { expr, .. } => Self::collect_variable_refs(expr, vars),
+            Expr::FieldAssign { expr, value, .. } => {
+                Self::collect_variable_refs(expr, vars);
+                Self::collect_variable_refs(value, vars);
+            }
+            _ => {} // Literals, RuntimeData, Lambda body (handled separately), etc.
+        }
+    }
+
+    /// Names that are *introduced* in this body via `let`. Anything outside
+    /// these (and outside the function's own parameters) is a candidate
+    /// capture. Note: this descends into if/while bodies but NOT into nested
+    /// Lambda/DefineFunction (those are separate scopes).
+    fn collect_local_declarations(expr: &Expr, locals: &mut HashSet<String>) {
+        match expr {
+            Expr::Let { var_name, value, .. } => {
+                locals.insert(var_name.clone());
+                Self::collect_local_declarations(value, locals);
+            }
+            Expr::Program { body, .. } | Expr::Block { body, .. } => {
+                for e in body {
+                    Self::collect_local_declarations(e, locals);
+                }
+            }
+            Expr::If {
+                cond,
+                then,
+                final_else,
+            } => {
+                Self::collect_local_declarations(cond, locals);
+                Self::collect_local_declarations(then, locals);
+                Self::collect_local_declarations(final_else, locals);
+            }
+            Expr::While { cond, body } => {
+                Self::collect_local_declarations(cond, locals);
+                Self::collect_local_declarations(body, locals);
+            }
+            _ => {}
+        }
+    }
+
+    /// Names of every function called inside this body. Used to propagate
+    /// transitive captures: if I call B and B captures X, I also need X.
+    fn collect_function_calls(expr: &Expr, calls: &mut HashSet<String>) {
+        match expr {
+            Expr::Call { fn_name, args, .. } => {
+                calls.insert(fn_name.clone());
+                for a in args {
+                    Self::collect_function_calls(&a.value, calls);
+                }
+            }
+            Expr::Program { body, .. } | Expr::Block { body, .. } => {
+                for e in body {
+                    Self::collect_function_calls(e, calls);
+                }
+            }
+            Expr::If {
+                cond,
+                then,
+                final_else,
+            } => {
+                Self::collect_function_calls(cond, calls);
+                Self::collect_function_calls(then, calls);
+                Self::collect_function_calls(final_else, calls);
+            }
+            Expr::While { cond, body } => {
+                Self::collect_function_calls(cond, calls);
+                Self::collect_function_calls(body, calls);
+            }
+            Expr::Let { value, .. } | Expr::Assign { value, .. } => {
+                Self::collect_function_calls(value, calls);
+            }
+            Expr::BinaryExpr { left, right, .. } => {
+                Self::collect_function_calls(left, calls);
+                Self::collect_function_calls(right, calls);
+            }
+            Expr::UnaryExpr { expr, .. } => Self::collect_function_calls(expr, calls),
+            Expr::MethodCall { receiver, args, .. } => {
+                Self::collect_function_calls(receiver, calls);
+                for a in args {
+                    Self::collect_function_calls(&a.value, calls);
+                }
+            }
+            Expr::Output { data } => {
+                for e in data {
+                    Self::collect_function_calls(e, calls);
+                }
+            }
+            Expr::Len { expr } => Self::collect_function_calls(expr, calls),
+            Expr::Index { expr, index } => {
+                Self::collect_function_calls(expr, calls);
+                Self::collect_function_calls(index, calls);
+            }
+            Expr::ListLiteral { data, .. } => {
+                for e in data {
+                    Self::collect_function_calls(e, calls);
+                }
+            }
+            Expr::MapLiteral { data, .. } => {
+                for (_k, v) in data {
+                    Self::collect_function_calls(v, calls);
+                }
+            }
+            Expr::StructLiteral { fields, .. } => {
+                for (_n, v) in fields {
+                    Self::collect_function_calls(v, calls);
+                }
+            }
+            Expr::FieldAccess { expr, .. } => Self::collect_function_calls(expr, calls),
+            Expr::FieldAssign { expr, value, .. } => {
+                Self::collect_function_calls(expr, calls);
+                Self::collect_function_calls(value, calls);
+            }
+            _ => {}
+        }
+    }
+
+    /// Variables this function references but neither declares nor takes as a
+    /// parameter — its DIRECT captures.
+    pub(super) fn find_direct_captured_variables(function: &Function) -> Vec<String> {
+        let mut referenced = HashSet::new();
+        Self::collect_variable_refs(&function.body, &mut referenced);
+
+        let params: HashSet<String> = function.params.iter().map(|p| p.name.clone()).collect();
+        let mut locals = HashSet::new();
+        Self::collect_local_declarations(&function.body, &mut locals);
+
+        referenced
+            .into_iter()
+            .filter(|v| !params.contains(v) && !locals.contains(v))
+            .collect()
+    }
+
+    /// Direct captures plus everything called functions need that we haven't
+    /// already provided locally.
+    pub(super) fn find_captured_variables_with_transitive(
+        function: &Function,
+        all_captures: &HashMap<String, Vec<String>>,
+    ) -> Vec<String> {
+        let mut captures: HashSet<String> = Self::find_direct_captured_variables(function)
+            .into_iter()
+            .collect();
+
+        let params: HashSet<String> = function.params.iter().map(|p| p.name.clone()).collect();
+        let mut locals = HashSet::new();
+        Self::collect_local_declarations(&function.body, &mut locals);
+
+        let mut calls = HashSet::new();
+        Self::collect_function_calls(&function.body, &mut calls);
+
+        for callee in &calls {
+            if let Some(callee_caps) = all_captures.get(callee) {
+                for cap in callee_caps {
+                    if !params.contains(cap) && !locals.contains(cap) {
+                        captures.insert(cap.clone());
+                    }
+                }
+            }
+        }
+
+        captures.into_iter().collect()
+    }
+
     /// Collect all function definitions from an expression tree
     pub(super) fn collect_function_definitions<'e>(
         &self,
@@ -296,6 +538,25 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             sig.params.push(AbiParam::new(param_type));
         }
 
+        // Append captured variables as HIDDEN parameters at the end of the
+        // signature. They're invisible at the source level — every call site
+        // passes the values from the caller's scope (see
+        // append_capture_args). Owned clone so we can use it during body
+        // setup without re-borrowing self.
+        let captures: Vec<(String, DataType)> = self
+            .function_captures
+            .get(fn_name)
+            .cloned()
+            .unwrap_or_default();
+        for (_cap_name, cap_type) in &captures {
+            let resolved = Self::resolve_type_alias(cap_type, symbols);
+            sig.params
+                .push(AbiParam::new(Self::data_type_to_cranelift_type(
+                    &resolved,
+                    pointer_type,
+                )));
+        }
+
         // Add return type (all functions have a return type in Lift)
         // Resolve TypeRef to underlying type first
         let resolved_return_type = Self::resolve_type_alias(&function.return_type, symbols);
@@ -374,6 +635,34 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 }
             }
 
+            // Register hidden capture parameters as ordinary variables in the
+            // local scope. They live in stack slots like any other parameter
+            // so subsequent variable lookups resolve them transparently. The
+            // body code sees `max_iter` (or whatever the capture is named)
+            // exactly as if it had been declared in scope.
+            let n_regular = function.params.len();
+            for (i, (cap_name, cap_type)) in captures.iter().enumerate() {
+                let block_idx = n_regular + i;
+                let cap_value = block_params[block_idx];
+                let resolved_cap_type = Self::resolve_type_alias(cap_type, symbols);
+                let cl_type = Self::data_type_to_cranelift_type(&resolved_cap_type, pointer_type);
+                let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    0,
+                ));
+                builder.ins().stack_store(cap_value, slot, 0);
+                variables.insert(
+                    cap_name.clone(),
+                    VarInfo {
+                        slot,
+                        cranelift_type: cl_type,
+                        lift_type: Some(resolved_cap_type),
+                        is_param: true, // Don't release at function exit
+                    },
+                );
+            }
+
             // Pre-allocate stack slots for every heap-typed `let` binding in the
             // body and zero-initialize them. This ensures that when the let is
             // re-executed (e.g. inside a while loop), compile_let hits the
@@ -397,6 +686,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 &runtime_refs,
                 &user_func_refs,
+                &self.function_captures,
                 &mut variables,
             )?;
 
@@ -453,6 +743,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         if args.len() != param_types.len() {
@@ -502,6 +794,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or_else(|| {
@@ -527,6 +821,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         // Check if this is UFCS (Uniform Function Call Syntax)
@@ -543,6 +839,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                     symbols,
                     runtime_funcs,
                     user_func_refs,
+
+                    function_captures,
                     variables,
                 );
             }
@@ -567,6 +865,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             );
         }
@@ -622,11 +922,35 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or_else(|| format!("Function argument '{}' cannot be Unit", param_name))?;
 
             arg_values.push(val);
+        }
+
+        // Append captured-variable values as hidden args after the regular
+        // ones. The callee's signature has these tacked on at the end (see
+        // compile_user_function); each capture is looked up in the current
+        // scope's `variables` map, which is the caller's scope. If a capture
+        // isn't visible here, that means a transitive capture wasn't
+        // propagated correctly upstream — error out loudly rather than emit
+        // a silently-broken call.
+        if let Some(caps) = function_captures.get(fn_name) {
+            for (cap_name, _cap_type) in caps {
+                let var_info = variables.get(cap_name).ok_or_else(|| {
+                    format!(
+                        "Capture '{}' for call to '{}' not visible in caller scope",
+                        cap_name, fn_name
+                    )
+                })?;
+                let v = builder
+                    .ins()
+                    .stack_load(var_info.cranelift_type, var_info.slot, 0);
+                arg_values.push(v);
+            }
         }
 
         // Call the function
@@ -649,6 +973,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         symbols: &SymbolTable,
         runtime_funcs: &HashMap<String, FuncRef>,
         user_func_refs: &HashMap<String, FuncRef>,
+
+        function_captures: &HashMap<String, Vec<(String, DataType)>>,
         variables: &mut HashMap<String, VarInfo>,
     ) -> Result<Option<Value>, String> {
         use crate::compile_types::is_heap_type;
@@ -686,6 +1012,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
+
+            function_captures,
             variables,
         )?
         .ok_or("Method receiver cannot be Unit")?;
@@ -699,6 +1027,8 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
+
+                function_captures,
                 variables,
             )?
             .ok_or_else(|| format!("Method arg '{}' cannot be Unit", arg.name))?;

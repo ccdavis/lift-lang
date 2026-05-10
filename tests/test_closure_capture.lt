@@ -1,0 +1,23 @@
+// Closure capture: inner functions reference outer-scope variables.
+// Both direct (counter sees `start`) and transitive (use_counter calls
+// counter, so it also needs `start` plumbed through) captures.
+{
+    let start = 100;
+
+    function counter(n: Int): Int {
+        n + start
+    };
+
+    function use_counter(x: Int): Int {
+        counter(n: x)
+    };
+
+    output(counter(n: 5));      // 105
+    output(use_counter(x: 7));  // 107
+
+    let multiplier = 3;
+    function scale(x: Int): Int {
+        x * multiplier + start
+    };
+    output(scale(x: 10))        // 130
+}
