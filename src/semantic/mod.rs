@@ -16,7 +16,7 @@ pub mod typecheck_structs;
 
 // Re-export main public functions
 pub use symbol_processing::add_symbols;
-pub use type_inference::{determine_type, determine_type_with_symbols};
+pub use type_inference::determine_type_with_symbols;
 pub use typecheck::typecheck;
 
 // Debug flag for semantic analysis

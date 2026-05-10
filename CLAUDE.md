@@ -86,11 +86,12 @@ Lift is a statically-typed, expression-based programming language that can be bo
    - Handles both REPL mode and file execution
    - Contains comprehensive test suite
 
-7. **Compiler** (Cranelift JIT) (`src/codegen.rs`, `src/compiler.rs`, `src/runtime.rs`)
+7. **Compiler** (Cranelift JIT) (`src/cranelift/`, `src/compiler.rs`, `src/runtime/`)
    - JIT compiler using Cranelift backend
    - Compiles AST to native x86-64 machine code
-   - Runtime library with 21+ built-in method functions
-   - Supports most language features (85%+ coverage)
+   - Runtime is a `src/runtime/` module (split by concern: `strings`, `lists`, `maps`, `range`, `structs`, `closure`, `output`)
+   - Reference-counted heap values with retain/release codegen, immortal string pool for literals
+   - Higher-order functions and closures (lambdas as values, captures via heap closure record)
    - Use `--compile` flag to run compiled mode
 
 ### Language Design Principles
@@ -136,10 +137,15 @@ The Cranelift JIT compiler supports **most Lift language features** with native 
 #### ❌ Not Yet Supported
 - For loops (only while loops available)
 - Match expressions
-- Closures (functions cannot capture outer variables)
-- User-defined types (structs, enums) - type aliases partially supported
 - Module system (import/export)
 - Typed collection output (lists/maps of strings show pointers instead of values)
+
+Closures and HOFs were added to the compiler in 2026; both named functions
+that close over outer variables and anonymous lambdas-as-values that
+capture work correctly. Lambdas-as-values are materialized as heap-
+allocated `LiftClosure` records (refcount + thunk pointer + captures);
+indirect calls go through the per-lambda thunk, which loads captures from
+the closure and forwards to the body.
 
 #### 🚀 Usage
 
@@ -189,9 +195,10 @@ Expected performance improvements over interpreter:
 - **Backend**: Cranelift IR → JIT compilation
 
 **Key Components**:
-- `src/codegen.rs`: AST → Cranelift IR compilation (~1800 lines)
-- `src/compiler.rs`: JIT module setup and execution (~1900 lines, 52 tests)
-- `src/runtime.rs`: Runtime library (21+ method functions, ~800 lines)
+- `src/cranelift/`: AST → Cranelift IR compilation, split by concern (`codegen`, `expressions`, `functions`, `collections`, `structs`, `variables`, `runtime`, `types`)
+- `src/compiler.rs`: JIT module setup, runtime symbol registration, execution
+- `src/runtime/`: Runtime library — `strings` (with immortal pool), `lists`, `maps`, `range`, `structs`, `closure` (LiftClosure), `output`. Cross-cutting type tags + retain/release dispatch live in `runtime/mod.rs`.
+- Reference-counted heap values: every heap allocation has a refcount; retain/release calls are emitted at scope exits, reassignments, sharing lets, and around call sites. Single-threaded only.
 
 **Type System**:
 - Cranelift types: I64 (Int/Bool), F64 (Float), Pointer (Str/List/Map/Range)

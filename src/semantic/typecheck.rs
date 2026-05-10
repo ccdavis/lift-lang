@@ -1,7 +1,7 @@
 // Type Checking Module
 // Main dispatcher for type checking expressions
 
-use crate::semantic::{determine_type_with_symbols, resolve_type, CompileError};
+use crate::semantic::{determine_type_with_symbols, resolve_type, types_compatible, CompileError};
 use crate::symboltable::SymbolTable;
 use crate::syntax::{DataType, Expr, KeyData, LiteralData, Operator};
 
@@ -1100,69 +1100,6 @@ pub fn typecheck(
                 )),
             }
         }
-    }
-}
-
-// Helper function to check if two types are compatible
-fn types_compatible(t1: &DataType, t2: &DataType) -> bool {
-    match (t1, t2) {
-        (DataType::Unsolved, _) | (_, DataType::Unsolved) => true,
-        (DataType::Int, DataType::Int) => true,
-        (DataType::Flt, DataType::Flt) => true,
-        (DataType::Str, DataType::Str) => true,
-        (DataType::Bool, DataType::Bool) => true,
-        (DataType::Int, DataType::Flt) | (DataType::Flt, DataType::Int) => true, // Numeric compatibility
-        (DataType::List { element_type: e1 }, DataType::List { element_type: e2 }) => {
-            types_compatible(e1, e2)
-        }
-        (
-            DataType::Map {
-                key_type: k1,
-                value_type: v1,
-            },
-            DataType::Map {
-                key_type: k2,
-                value_type: v2,
-            },
-        ) => types_compatible(k1, k2) && types_compatible(v1, v2),
-        (DataType::Range(_), DataType::Range(_)) => {
-            // For now, all ranges are compatible with each other
-            // In the future we might want to check the bounds
-            true
-        }
-        // Struct compatibility - check field names and types match
-        (DataType::Struct(d1), DataType::Struct(d2)) => {
-            if d1.fields.len() != d2.fields.len() {
-                return false;
-            }
-            // Check that all field names and types match (order matters)
-            d1.fields.iter().zip(d2.fields.iter()).all(|(p1, p2)| {
-                p1.name == p2.name && types_compatible(&p1.data_type, &p2.data_type)
-            })
-        }
-        // TypeRef compatibility - same name means compatible
-        (DataType::TypeRef(name1), DataType::TypeRef(name2)) => name1 == name2,
-        // TypeRef ↔ Struct compatibility
-        (DataType::TypeRef(name), DataType::Struct(def))
-        | (DataType::Struct(def), DataType::TypeRef(name)) => *name == def.name,
-        // Unit is only compatible with itself.
-        (DataType::Unit, DataType::Unit) => true,
-        // Function-type compatibility: same arity, compatible param/return types.
-        (
-            DataType::Fn {
-                params: p1,
-                return_type: r1,
-            },
-            DataType::Fn {
-                params: p2,
-                return_type: r2,
-            },
-        ) => {
-            p1.len() == p2.len()
-                && p1.iter().zip(p2.iter()).all(|(a, b)| types_compatible(a, b))
-                && types_compatible(r1, r2)
-        }
-        _ => false,
     }
 }
 

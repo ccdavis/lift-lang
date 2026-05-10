@@ -183,16 +183,31 @@ impl JITCompiler {
         // Get the function pointer
         let code = self.module.get_finalized_function(func_id);
 
-        // Cast to function pointer and execute
+        // Cast to function pointer and execute. Wrap in catch_unwind so a
+        // panic from JIT-emitted code (or runtime helpers it calls) doesn't
+        // skip the immortal-string-pool cleanup. Lift's runtime library is
+        // designed to NOT panic across the FFI boundary (see
+        // `runtime::runtime_error`), so this is defense-in-depth.
         let main_fn = unsafe { std::mem::transmute::<_, fn() -> i64>(code) };
-        let result = main_fn();
+        let exec_result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| main_fn()));
 
-        // Clean up the immortal string pool after execution
+        // Always clean up the immortal string pool, even on panic.
         unsafe {
             runtime::lift_str_pool_cleanup();
         }
 
-        Ok(result)
+        match exec_result {
+            Ok(result) => Ok(result),
+            Err(payload) => {
+                let msg = payload
+                    .downcast_ref::<&'static str>()
+                    .copied()
+                    .or_else(|| payload.downcast_ref::<String>().map(|s| s.as_str()))
+                    .unwrap_or("JIT-emitted code panicked");
+                Err(format!("Runtime panic: {}", msg).into())
+            }
+        }
     }
 }
 

@@ -13,6 +13,12 @@
 // - `structs`  — LiftStruct + struct ops + struct equality
 // - `closure`  — LiftClosure (refcount + thunk pointer + captures)
 // - `output`   — `lift_output_*` and the shared format_*_inline helpers
+//
+// Threading: this runtime is **single-threaded only**. Refcount fields use
+// plain non-atomic `i64` reads/writes; the immortal string pool lives in
+// thread-local storage. Compiling for multi-threaded use would require
+// switching the refcount fields to atomics (or using thread-local arenas
+// per worker) and rethinking the immortal pool's thread-local design.
 
 mod closure;
 mod lists;
