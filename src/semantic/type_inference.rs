@@ -20,7 +20,7 @@ pub fn determine_type_with_symbols(
             LiteralData::Bool(_) => DataType::Bool,
         }),
 
-        Expr::Variable { index, name } => {
+        Expr::Variable { index, name, .. } => {
             // Look up the variable type from the symbol table
             let var_type = symbols.get_symbol_type(index);
             if DEBUG {

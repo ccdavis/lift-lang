@@ -2,7 +2,7 @@
 // This module handles type checking, symbol table population, and semantic validation
 
 use crate::symboltable::SymbolTable;
-use crate::syntax::DataType;
+use crate::syntax::{DataType, Span};
 
 // Export submodules
 pub mod symbol_processing;
@@ -47,45 +47,62 @@ impl CompileErrorType {
 #[derive(Debug, Clone)]
 pub struct CompileError {
     error_type: CompileErrorType,
-    location: (usize, usize),
+    /// Source byte range `[start, end)` of the offending construct. A zero
+    /// span (`Span::NONE`) means the location is unknown / synthesized.
+    span: Span,
     msg: String,
 }
 
 impl CompileError {
-    pub fn structure(msg: &str, location: (usize, usize)) -> Self {
+    pub fn structure(msg: &str, span: impl Into<Span>) -> Self {
         Self {
             error_type: CompileErrorType::Structure,
-            location,
+            span: span.into(),
             msg: msg.to_string(),
         }
     }
 
-    pub fn name(msg: &str, location: (usize, usize)) -> Self {
+    pub fn name(msg: &str, span: impl Into<Span>) -> Self {
         Self {
             error_type: CompileErrorType::Name,
-            location,
+            span: span.into(),
             msg: msg.to_string(),
         }
     }
 
-    pub fn typecheck(msg: &str, location: (usize, usize)) -> Self {
+    pub fn typecheck(msg: &str, span: impl Into<Span>) -> Self {
         Self {
             error_type: CompileErrorType::TypeCheck,
-            location,
+            span: span.into(),
             msg: msg.to_string(),
         }
+    }
+
+    /// Source byte range of the error, for mapping to editor positions.
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
+    pub fn message(&self) -> &str {
+        &self.msg
+    }
+
+    pub fn kind(&self) -> &CompileErrorType {
+        &self.error_type
     }
 }
 
 impl std::fmt::Display for CompileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (line, column) = self.location;
+        // Byte offsets are shown as-is; the CLI converts them to line/column
+        // for human-readable output (see `main.rs`). The language server uses
+        // `span()` directly to build LSP ranges.
         write!(
             f,
-            "{}: {}, {}: {}",
+            "{}: bytes {}..{}: {}",
             &self.error_type.name(),
-            line,
-            column,
+            self.span.start(),
+            self.span.end(),
             self.msg
         )
     }
@@ -224,7 +241,10 @@ pub(crate) fn types_compatible(t1: &DataType, t2: &DataType) -> bool {
             },
         ) => {
             p1.len() == p2.len()
-                && p1.iter().zip(p2.iter()).all(|(a, b)| types_compatible(a, b))
+                && p1
+                    .iter()
+                    .zip(p2.iter())
+                    .all(|(a, b)| types_compatible(a, b))
                 && types_compatible(r1, r2)
         }
         _ => false,

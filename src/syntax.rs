@@ -23,6 +23,43 @@ use std::error::Error;
 use std::fmt::Debug;
 use std::rc::Rc;
 
+/// A source-code byte range `[start, end)` produced by the LALRPOP lexer's
+/// `@L`/`@R` location markers. Used by the language server to map semantic
+/// errors back to the exact source text.
+///
+/// `PartialEq` is intentionally a no-op (always `true`): `Span` is attached to
+/// `Expr`/`Param` variants that derive `PartialEq`, and that derived equality
+/// feeds type-compatibility checks (e.g. `DataType::Range(Box<Expr>)`, struct
+/// field comparisons). Two structurally identical nodes at different source
+/// positions must still compare equal, so spans never participate in equality.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Span(pub usize, pub usize);
+
+impl Span {
+    /// Sentinel span for synthesized nodes that have no source location.
+    pub const NONE: Span = Span(0, 0);
+
+    pub fn start(&self) -> usize {
+        self.0
+    }
+
+    pub fn end(&self) -> usize {
+        self.1
+    }
+}
+
+impl PartialEq for Span {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl From<(usize, usize)> for Span {
+    fn from(t: (usize, usize)) -> Self {
+        Span(t.0, t.1)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operator {
     Div,
@@ -48,6 +85,7 @@ pub struct Param {
     pub default: Option<Expr>,
     pub index: (usize, usize),
     pub copy: bool, // true = pass by value (mutable inside function), false = pass by reference (immutable)
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -802,26 +840,31 @@ pub enum Expr {
         name: String,
         value: Box<Expr>,
         index: (usize, usize),
+        span: Span,
     },
     Variable {
         name: String,
         index: (usize, usize),
+        span: Span,
     },
     Call {
         fn_name: String,
         index: (usize, usize),
         args: Vec<KeywordArg>,
+        span: Span,
     },
     MethodCall {
         receiver: Box<Expr>,      // The object (e.g., mystring)
         method_name: String,      // The method name (e.g., upper)
         fn_index: (usize, usize), // Index of the function in symbol table
         args: Vec<KeywordArg>,    // Arguments (not including self)
+        span: Span,
     },
     DefineFunction {
         fn_name: String,
         index: (usize, usize),
         value: Box<Expr>, // Probably an Expr::Lambda
+        span: Span,
     },
     Lambda {
         value: Function,
@@ -833,11 +876,13 @@ pub enum Expr {
         data_type: DataType,
         value: Box<Expr>,
         mutable: bool,
+        span: Span,
     },
     DefineType {
         type_name: String,
         definition: DataType,
         index: (usize, usize),
+        span: Span,
     },
     If {
         cond: Box<Expr>,
@@ -857,6 +902,7 @@ pub enum Expr {
     Index {
         expr: Box<Expr>,
         index: Box<Expr>,
+        span: Span,
     },
     Len {
         expr: Box<Expr>,
@@ -947,7 +993,7 @@ impl std::fmt::Display for Expr {
             Expr::Range(start, end) => {
                 write!(f, "{}..{}", start, end)
             }
-            Expr::Index { expr, index } => {
+            Expr::Index { expr, index, .. } => {
                 write!(f, "{}[{}]", expr, index)
             }
             Expr::Len { expr } => {

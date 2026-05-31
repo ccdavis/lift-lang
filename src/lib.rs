@@ -11,6 +11,11 @@ pub mod semantic; // New modular semantic analysis
 pub mod symboltable;
 pub mod syntax;
 
+// Language Server Protocol implementation (optional). Reuses the parser and
+// semantic analyzer above to provide diagnostics and completion to editors.
+#[cfg(feature = "lsp")]
+pub mod lsp;
+
 // Re-export the grammar module
 use lalrpop_util::lalrpop_mod;
 lalrpop_mod!(pub grammar);

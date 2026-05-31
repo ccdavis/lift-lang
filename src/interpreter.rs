@@ -99,6 +99,7 @@ impl Expr {
                 ref index,
                 ref data_type,
                 mutable: _,
+                ..
             } => interpret_let(symbols, var_name, data_type, value, index),
             Expr::BinaryExpr {
                 ref left,
@@ -108,6 +109,7 @@ impl Expr {
             Expr::Variable {
                 ref name,
                 ref index,
+                ..
             } => interpret_var(symbols, name, index),
             Expr::If {
                 ref cond,
@@ -121,6 +123,7 @@ impl Expr {
                 ref fn_name,
                 ref index,
                 ref args,
+                ..
             } => {
                 // Generic call handling - works for both regular functions and UFCS method calls
                 interpret_call(symbols, current_scope, fn_name, *index, args)
@@ -130,6 +133,7 @@ impl Expr {
                 ref method_name,
                 ref fn_index,
                 ref args,
+                ..
             } => {
                 // Evaluate the receiver
                 let receiver_value = receiver.interpret(symbols, current_scope)?;
@@ -258,7 +262,7 @@ impl Expr {
                 }
             }
             Expr::Range(..) => Ok(self.clone()), // Range is a value type
-            Expr::Index { expr, index } => {
+            Expr::Index { expr, index, .. } => {
                 let evaluated_expr = expr.interpret(symbols, current_scope)?;
                 let evaluated_index = index.interpret(symbols, current_scope)?;
 
@@ -383,6 +387,7 @@ impl Expr {
                 name: _,
                 value,
                 index,
+                ..
             } => {
                 // Evaluate the value expression
                 let evaluated_value = value.interpret(symbols, current_scope)?;

@@ -71,7 +71,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 }
             }
             Expr::Len { expr } => Self::collect_variable_refs(expr, vars),
-            Expr::Index { expr, index } => {
+            Expr::Index { expr, index, .. } => {
                 Self::collect_variable_refs(expr, vars);
                 Self::collect_variable_refs(index, vars);
             }
@@ -179,7 +179,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 }
             }
             Expr::Len { expr } => Self::collect_function_calls(expr, calls),
-            Expr::Index { expr, index } => {
+            Expr::Index { expr, index, .. } => {
                 Self::collect_function_calls(expr, calls);
                 Self::collect_function_calls(index, calls);
             }
@@ -367,7 +367,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                     self.collect_anonymous_lambdas(e, lambdas, counter);
                 }
             }
-            Expr::Index { expr, index } => {
+            Expr::Index { expr, index, .. } => {
                 self.collect_anonymous_lambdas(expr, lambdas, counter);
                 self.collect_anonymous_lambdas(index, lambdas, counter);
             }

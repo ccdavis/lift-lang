@@ -1,0 +1,90 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Lift",
+  "scopeName": "source.lift",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#functions" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.lift", "match": "//.*$" },
+        {
+          "name": "comment.block.lift",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.single.lift",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        { "name": "constant.character.escape.lift", "match": "\\\\." }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.float.lift", "match": "\\b\\d+\\.\\d+\\b" },
+        { "name": "constant.numeric.integer.lift", "match": "\\b\\d+\\b" }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.lift",
+          "match": "\\b(if|else|while|return)\\b"
+        },
+        {
+          "name": "keyword.declaration.lift",
+          "match": "\\b(let|var|function|Lambda|type|struct|cpy)\\b"
+        },
+        {
+          "name": "keyword.operator.word.lift",
+          "match": "\\b(and|or|not|of|to)\\b"
+        },
+        {
+          "name": "support.function.builtin.lift",
+          "match": "\\b(output|len)\\b"
+        }
+      ]
+    },
+    "types": {
+      "name": "support.type.lift",
+      "match": "\\b(Int|Flt|Str|Bool|Unit|List|Map|Set|Fn)\\b"
+    },
+    "constants": {
+      "name": "constant.language.lift",
+      "match": "\\b(true|false)\\b"
+    },
+    "functions": {
+      "patterns": [
+        {
+          "comment": "function definition name",
+          "match": "\\b(function)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.lift" },
+            "2": { "name": "entity.name.function.lift" }
+          }
+        },
+        {
+          "comment": "function / method call",
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "name": "entity.name.function.call.lift"
+        }
+      ]
+    },
+    "operators": {
+      "name": "keyword.operator.lift",
+      "match": ":=|\\.\\.|<>|>=|<=|[+\\-*/<>=]"
+    }
+  }
+}

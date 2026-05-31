@@ -5,3 +5,16 @@
 examples/mandelbrot/mandelbrot_bench_c_O2
 examples/mandelbrot/mandelbrot_bench_c_O3
 examples/mandelbrot/mandelbrot_bench_go
+
+# Node / editor tooling
+node_modules/
+editors/vscode/out/
+editors/vscode/*.vsix
+
+# Neovim plugin artifacts built by install.sh (parser + copied queries)
+editors/nvim/parser/
+editors/nvim/queries/
+
+# tree-sitter generated build artifacts (parser is regenerated via `tree-sitter generate`)
+tree-sitter-lift/build/
+tree-sitter-lift/*.log

@@ -1,0 +1,63 @@
+{
+  "name": "lift-lang",
+  "displayName": "Lift Language",
+  "description": "Syntax highlighting, diagnostics, and completion for the Lift language.",
+  "version": "0.1.0",
+  "publisher": "lift-lang",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/colincdavis/lift-lang"
+  },
+  "engines": {
+    "vscode": "^1.84.0"
+  },
+  "categories": ["Programming Languages"],
+  "activationEvents": [],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "lift",
+        "aliases": ["Lift", "lift"],
+        "extensions": [".lt"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "lift",
+        "scopeName": "source.lift",
+        "path": "./syntaxes/lift.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Lift",
+      "properties": {
+        "lift.server.path": {
+          "type": "string",
+          "default": "lift-lsp",
+          "description": "Path to the lift-lsp language server executable. Defaults to `lift-lsp` on your PATH; otherwise set an absolute path (e.g. <repo>/target/debug/lift-lsp)."
+        },
+        "lift.trace.server": {
+          "type": "string",
+          "enum": ["off", "messages", "verbose"],
+          "default": "off",
+          "description": "Trace LSP communication between VS Code and lift-lsp."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.84.0",
+    "typescript": "^5.4.0"
+  }
+}

@@ -192,20 +192,20 @@ pub fn typecheck(
             Ok(DataType::Unsolved) // While loops don't return a meaningful value
         }
 
-        Expr::Variable { name, index } => {
+        Expr::Variable { name, index, span } => {
             // Variables must have been defined before use
             if let Some(var_type) = symbols.get_symbol_type(index) {
                 match var_type {
                     DataType::Unsolved => Err(CompileError::typecheck(
                         &format!("Cannot determine type of variable: {name}. Consider adding a type annotation."),
-                        (0, 0),
+                        *span,
                     )),
                     _ => Ok(var_type),
                 }
             } else {
                 Err(CompileError::name(
                     &format!("Undefined variable: {name}"),
-                    (0, 0),
+                    *span,
                 ))
             }
         }
@@ -216,6 +216,7 @@ pub fn typecheck(
             data_type,
             index: _,
             mutable: _,
+            span,
         } => {
             // If a type is specified, use it and check the value is compatible
             if !matches!(data_type, DataType::Unsolved) {
@@ -243,7 +244,7 @@ pub fn typecheck(
                         )? {
                             return Err(CompileError::typecheck(
                                 &format!("Type annotation mismatch for {var_name}: expected {:?}, got {value_type:?}", resolved_type),
-                                (0, 0),
+                                *span,
                             ));
                         }
                     }
@@ -262,7 +263,7 @@ pub fn typecheck(
                     } else {
                         Err(CompileError::typecheck(
                             &format!("Cannot infer type for '{var_name}'. Please provide a type annotation."),
-                            (0, 0),
+                            *span,
                         ))
                     }
                 } else {
@@ -272,18 +273,23 @@ pub fn typecheck(
                         &format!(
                             "Cannot infer type for '{var_name}'. Please provide a type annotation."
                         ),
-                        (0, 0),
+                        *span,
                     ))
                 }
             }
         }
 
-        Expr::Assign { name, value, index } => {
+        Expr::Assign {
+            name,
+            value,
+            index,
+            span,
+        } => {
             // Check if the variable is mutable
             if !symbols.is_mutable(index) {
                 return Err(CompileError::typecheck(
                     &format!("Cannot assign to immutable variable '{}'. Use 'let var' to declare mutable variables.", name),
-                    (0, 0),
+                    *span,
                 ));
             }
 
@@ -296,13 +302,13 @@ pub fn typecheck(
                         &format!(
                             "Cannot assign {value_type:?} to variable {name} of type {var_type:?}"
                         ),
-                        (0, 0),
+                        *span,
                     ))
                 }
             } else {
                 Err(CompileError::name(
                     &format!("Undefined variable: {name}"),
-                    (0, 0),
+                    *span,
                 ))
             }
         }
@@ -503,6 +509,7 @@ pub fn typecheck(
             fn_name,
             index,
             args,
+            span,
         } => {
             // Indirect call: the symbol resolves to a value of `Fn(...): T` type
             // (typically a parameter), not to a DefineFunction/Lambda. Validate
@@ -521,7 +528,7 @@ pub fn typecheck(
                             fn_params.len(),
                             args.len()
                         ),
-                        (0, 0),
+                        *span,
                     ));
                 }
                 for (i, arg) in args.iter().enumerate() {
@@ -539,7 +546,7 @@ pub fn typecheck(
                                 expected,
                                 arg_type
                             ),
-                            (0, 0),
+                            *span,
                         ));
                     }
                 }
@@ -555,7 +562,7 @@ pub fn typecheck(
                         _ => {
                             return Err(CompileError::typecheck(
                                 &format!("{fn_name} is not a function"),
-                                (0, 0),
+                                *span,
                             ))
                         }
                     },
@@ -563,7 +570,7 @@ pub fn typecheck(
                     _ => {
                         return Err(CompileError::typecheck(
                             &format!("{fn_name} is not a function"),
-                            (0, 0),
+                            *span,
                         ))
                     }
                 };
@@ -581,7 +588,7 @@ pub fn typecheck(
                             expected_arg_count,
                             args.len()
                         ),
-                        (0, 0),
+                        *span,
                     ));
                 }
 
@@ -616,7 +623,7 @@ pub fn typecheck(
                                     "{} type mismatch: expected {:?}, got {:?}",
                                     arg_num_display, expected_type, arg_type
                                 ),
-                                (0, 0),
+                                *span,
                             ));
                         }
                     }
@@ -626,7 +633,7 @@ pub fn typecheck(
             } else {
                 Err(CompileError::name(
                     &format!("Undefined function: {fn_name}"),
-                    (0, 0),
+                    *span,
                 ))
             }
         }
@@ -636,6 +643,7 @@ pub fn typecheck(
             method_name,
             fn_index,
             args,
+            ..
         } => {
             if DEBUG {
                 println!("DEBUG: typecheck MethodCall - receiver: {:?}", receiver);
@@ -930,7 +938,7 @@ pub fn typecheck(
             }
         }
 
-        Expr::Index { expr, index } => {
+        Expr::Index { expr, index, .. } => {
             let expr_type = typecheck(expr, symbols, _current_scope_id)?;
             let index_type = typecheck(index, symbols, _current_scope_id)?;
 
