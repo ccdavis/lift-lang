@@ -747,7 +747,6 @@ dependencies = [
  "lalrpop-util",
  "ropey",
  "rustyline",
- "serde_json",
  "target-lexicon 0.12.16",
  "tokio",
  "tower-lsp",

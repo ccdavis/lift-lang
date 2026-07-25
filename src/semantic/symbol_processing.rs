@@ -91,8 +91,9 @@ pub fn add_symbols(
             ref fn_name,
             ref mut index,
             ref mut args,
-            ..
+            span,
         } => {
+            let span = *span;
             // First check if this is actually a struct literal (Type(field: value, ...))
             // rather than a function call
             if let Some(DataType::Struct(_)) = symbols.lookup_type(fn_name, _current_scope_id) {
@@ -133,7 +134,7 @@ pub fn add_symbols(
                     {
                         let new_msg =
                             format!("Error on argument '{}': {}", first_arg.name, err.clone());
-                        return Err(CompileError::structure(&new_msg, (0, 0)));
+                        return Err(CompileError::structure(&new_msg, span));
                     }
 
                     if let Some(arg_type) =
@@ -185,7 +186,7 @@ pub fn add_symbols(
                     if DEBUG {
                         eprintln!("{}", &msg);
                     }
-                    return Err(CompileError::name(&msg, (0, 0)));
+                    return Err(CompileError::name(&msg, span));
                 }
             }
 
@@ -193,7 +194,7 @@ pub fn add_symbols(
             for a in args {
                 if let Err(ref err) = add_symbols(&mut a.value, symbols, _current_scope_id) {
                     let new_msg = format!("Error on argument '{}': {}", a.name, err.clone());
-                    return Err(CompileError::structure(&new_msg, (0, 0)));
+                    return Err(CompileError::structure(&new_msg, span));
                 }
             }
         }
@@ -202,8 +203,9 @@ pub fn add_symbols(
             ref method_name,
             ref mut fn_index,
             ref mut args,
-            ..
+            span,
         } => {
+            let span = *span;
             // Process the receiver expression
             add_symbols(receiver, symbols, _current_scope_id)?;
 
@@ -223,7 +225,7 @@ pub fn add_symbols(
                         receiver
                     );
                 }
-                CompileError::typecheck("Cannot determine receiver type for method call", (0, 0))
+                CompileError::typecheck("Cannot determine receiver type for method call", span)
             })?;
 
             if DEBUG {
@@ -282,7 +284,7 @@ pub fn add_symbols(
                     _ => {
                         return Err(CompileError::typecheck(
                             &format!("Cannot call methods on type {:?}", resolved_type),
-                            (0, 0),
+                            span,
                         ))
                     }
                 };
@@ -326,7 +328,7 @@ pub fn add_symbols(
                         "Method '{}' not found for type '{}'",
                         method_name, type_display
                     ),
-                    (0, 0),
+                    span,
                 ));
             }
 

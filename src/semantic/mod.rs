@@ -90,13 +90,46 @@ impl CompileError {
     pub fn kind(&self) -> &CompileErrorType {
         &self.error_type
     }
+
+    /// Render for humans, resolving the span to a 1-based line and column
+    /// against the source the error came from.
+    ///
+    /// Prefer this over `Display` anywhere the source text is at hand — the
+    /// `Display` impl has only byte offsets to work with. The language server
+    /// uses [`CompileError::span`] directly to build LSP ranges instead.
+    pub fn display_with_source(&self, src: &str) -> String {
+        let (line, col) = offset_to_line_col(src, self.span.start());
+        format!(
+            "{}: line {line}, col {col}: {}",
+            self.error_type.name(),
+            self.msg
+        )
+    }
+}
+
+/// Convert a byte offset into a 1-based (line, column) pair. Columns count
+/// Unicode scalar values, not bytes.
+pub fn offset_to_line_col(src: &str, offset: usize) -> (usize, usize) {
+    let mut line = 1;
+    let mut col = 1;
+    for (i, ch) in src.char_indices() {
+        if i >= offset {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
 }
 
 impl std::fmt::Display for CompileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Byte offsets are shown as-is; the CLI converts them to line/column
-        // for human-readable output (see `main.rs`). The language server uses
-        // `span()` directly to build LSP ranges.
+        // Raw byte offsets: without the source text there is no line/column to
+        // report. Callers holding the source should use `display_with_source`.
         write!(
             f,
             "{}: bytes {}..{}: {}",
@@ -248,5 +281,52 @@ pub(crate) fn types_compatible(t1: &DataType, t2: &DataType) -> bool {
                 && types_compatible(r1, r2)
         }
         _ => false,
+    }
+}
+
+/// Like [`types_compatible`], but resolves `TypeRef` aliases — including ones
+/// nested inside list and map types — before comparing.
+///
+/// Use this when either side may be a user-defined type alias; use the plain
+/// `types_compatible` when both sides are already resolved.
+pub(crate) fn types_compatible_with_resolution(
+    t1: &DataType,
+    t2: &DataType,
+    symbols: &SymbolTable,
+    scope: usize,
+) -> Result<bool, CompileError> {
+    // Resolve TypeRefs first
+    let resolved_t1 = if matches!(t1, DataType::TypeRef(_)) {
+        resolve_type(t1, symbols, scope)?
+    } else {
+        t1.clone()
+    };
+
+    let resolved_t2 = if matches!(t2, DataType::TypeRef(_)) {
+        resolve_type(t2, symbols, scope)?
+    } else {
+        t2.clone()
+    };
+
+    // For complex types, recursively resolve nested TypeRefs
+    match (&resolved_t1, &resolved_t2) {
+        (DataType::List { element_type: e1 }, DataType::List { element_type: e2 }) => {
+            types_compatible_with_resolution(e1, e2, symbols, scope)
+        }
+        (
+            DataType::Map {
+                key_type: k1,
+                value_type: v1,
+            },
+            DataType::Map {
+                key_type: k2,
+                value_type: v2,
+            },
+        ) => {
+            let keys_match = types_compatible_with_resolution(k1, k2, symbols, scope)?;
+            let values_match = types_compatible_with_resolution(v1, v2, symbols, scope)?;
+            Ok(keys_match && values_match)
+        }
+        _ => Ok(types_compatible(&resolved_t1, &resolved_t2)),
     }
 }

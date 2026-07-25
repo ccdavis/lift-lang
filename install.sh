@@ -58,8 +58,10 @@ have() { command -v "$1" >/dev/null 2>&1; }
 install_bins() {
   info "Installing binaries (lift-lang, lift-lsp) via cargo install…"
   if ! have cargo; then
-    warn "cargo not found — install Rust from https://rustup.rs and re-run."
-    return 1
+    # Return 0, not 1: under `set -e` a non-zero return here would abort the
+    # whole script and skip the editor steps, which are independent of cargo.
+    warn "cargo not found — install Rust from https://rustup.rs and re-run. Skipping binaries."
+    return 0
   fi
   # `lsp` is a default feature, so this installs both binaries to ~/.cargo/bin.
   cargo install --path . --force

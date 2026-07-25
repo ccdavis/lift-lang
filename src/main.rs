@@ -17,36 +17,6 @@ use rustyline::DefaultEditor;
 
 lalrpop_mod!(pub grammar); // synthesized by LALRPOP
 
-/// Convert a byte offset into 1-based (line, column) for human-readable error
-/// output. Columns count Unicode scalar values, not bytes.
-fn offset_to_line_col(src: &str, offset: usize) -> (usize, usize) {
-    let mut line = 1;
-    let mut col = 1;
-    for (i, ch) in src.char_indices() {
-        if i >= offset {
-            break;
-        }
-        if ch == '\n' {
-            line += 1;
-            col = 1;
-        } else {
-            col += 1;
-        }
-    }
-    (line, col)
-}
-
-/// Render a semantic error with a line/column derived from its source span.
-fn format_compile_error(e: &semantic::CompileError, src: &str) -> String {
-    let span = e.span();
-    let (line, col) = offset_to_line_col(src, span.start());
-    format!(
-        "{}: line {line}, col {col}: {}",
-        e.kind().name(),
-        e.message()
-    )
-}
-
 pub fn repl() {
     let mut quit = false;
     let parser = grammar::ProgramPartExprParser::new();
@@ -84,7 +54,7 @@ pub fn repl() {
                             count += 1;
                             if let Err(errors) = ast.prepare(&mut symbols) {
                                 for e in errors {
-                                    eprintln!("{}", format_compile_error(&e, &buffer));
+                                    eprintln!("{}", e.display_with_source(&buffer));
                                 }
                                 println!();
                                 buffer.clear();
@@ -151,7 +121,7 @@ fn interpret_code(code: &str) -> Result<(), Box<dyn error::Error>> {
     let mut symbols = SymbolTable::new();
     if let Err(ref errors) = ast.prepare(&mut symbols) {
         for e in errors {
-            eprintln!("{}", format_compile_error(e, code));
+            eprintln!("{}", e.display_with_source(code));
         }
         std::process::exit(2);
     }
@@ -177,7 +147,7 @@ fn compile_code(code: &str) -> Result<(), Box<dyn error::Error>> {
     let mut symbols = SymbolTable::new();
     if let Err(ref errors) = ast.prepare(&mut symbols) {
         for e in errors {
-            eprintln!("{}", format_compile_error(e, code));
+            eprintln!("{}", e.display_with_source(code));
         }
         std::process::exit(2);
     }

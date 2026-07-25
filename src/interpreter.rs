@@ -61,9 +61,15 @@ impl Expr {
         }
 
         // Analyze  parse tree to index symbols across scopes.
-        let result = add_symbols(self, symbols, 0);
-        if let Err(ref msg) = result {
+        //
+        // If this fails we stop here rather than type checking anyway. Symbol
+        // resolution leaves unresolved nodes holding their default `index:
+        // (0, 0)`, which points at a *real* symbol (scope 0, symbol 0), so the
+        // type checker would go on to read an unrelated type and report a
+        // confidently wrong second error. One accurate error beats two.
+        if let Err(ref msg) = add_symbols(self, symbols, 0) {
             errors.push(msg.clone());
+            return Err(errors);
         }
 
         // Type check the expression tree

@@ -9,46 +9,83 @@ use lalrpop_util::ParseError;
 use ropey::Rope;
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Range};
 
+use crate::lsp::completion::{self, CompletionSnapshot};
 use crate::lsp::conversions::{byte_to_position, span_to_range};
 use crate::semantic::CompileError;
 use crate::symboltable::SymbolTable;
 
-/// Produce diagnostics for a document. A parse failure yields a single
-/// diagnostic at the offending token; otherwise semantic errors from
-/// `prepare` are mapped through their source spans.
-pub fn analyze(rope: &Rope) -> Vec<Diagnostic> {
+/// Diagnostics for a document, plus the completion items its symbols imply.
+///
+/// `completions` is `Some` whenever the text parsed — even if semantic analysis
+/// then failed, since a partially-prepared symbol table still holds every symbol
+/// resolved before the error, which is exactly what completion wants. It is
+/// `None` only when parsing failed outright, in which case there is no AST to
+/// walk and the caller should keep its last good snapshot.
+///
+/// Note this carries a [`CompletionSnapshot`] rather than the `SymbolTable`
+/// itself: the table holds `Rc<str>` and so is neither `Send` nor `Sync`, and
+/// the server needs to hold this across `.await` points.
+pub struct Analysis {
+    pub diagnostics: Vec<Diagnostic>,
+    pub completions: Option<CompletionSnapshot>,
+}
+
+/// Analyze a document: parse, then run the same `prepare` pass the CLI uses.
+/// A parse failure yields a single diagnostic at the offending token;
+/// otherwise semantic errors are mapped through their source spans.
+pub fn analyze(rope: &Rope) -> Analysis {
     let text = rope.to_string();
     let parser = crate::grammar::ProgramParser::new();
     match parser.parse(&text) {
-        Err(e) => vec![parse_error_to_diagnostic(&e, rope)],
+        Err(e) => Analysis {
+            diagnostics: vec![parse_error_to_diagnostic(&e, rope)],
+            completions: None,
+        },
         Ok(mut ast) => {
             let mut symbols = SymbolTable::new();
-            match ast.prepare(&mut symbols) {
+            let diagnostics = match ast.prepare(&mut symbols) {
                 Ok(()) => Vec::new(),
                 Err(errors) => errors
                     .iter()
                     .map(|ce| compile_error_to_diagnostic(ce, rope))
                     .collect(),
+            };
+            Analysis {
+                diagnostics,
+                completions: Some(completion::snapshot(&symbols)),
             }
         }
     }
 }
 
-/// Best-effort symbol table for completion: parse + prepare, ignoring any
-/// errors (a partially-prepared table still holds the symbols defined so far).
-/// If parsing fails entirely, we still return a table seeded with built-ins.
+/// Just the diagnostics from [`analyze`], for callers that don't need symbols.
+pub fn diagnostics(rope: &Rope) -> Vec<Diagnostic> {
+    analyze(rope).diagnostics
+}
+
+/// A symbol table seeded with built-ins only — the fallback for a document that
+/// has never parsed, so completion still offers keywords and built-in methods.
+pub fn builtins_only() -> SymbolTable {
+    let mut symbols = SymbolTable::new();
+    let _ = symbols.add_builtins();
+    symbols
+}
+
+/// Best-effort symbol table for a standalone snippet: parse + prepare, ignoring
+/// any errors. Falls back to [`builtins_only`] when the text doesn't parse.
+///
+/// Callers that can do better — the server keeps the last snapshot that parsed —
+/// should prefer that.
 pub fn analyze_symbols(text: &str) -> SymbolTable {
     let mut symbols = SymbolTable::new();
     let parser = crate::grammar::ProgramParser::new();
     match parser.parse(text) {
         Ok(mut ast) => {
             let _ = ast.prepare(&mut symbols);
+            symbols
         }
-        Err(_) => {
-            let _ = symbols.add_builtins();
-        }
+        Err(_) => builtins_only(),
     }
-    symbols
 }
 
 fn compile_error_to_diagnostic(e: &CompileError, rope: &Rope) -> Diagnostic {
@@ -109,7 +146,7 @@ mod tests {
     use super::*;
 
     fn diags(src: &str) -> Vec<Diagnostic> {
-        analyze(&Rope::from_str(src))
+        diagnostics(&Rope::from_str(src))
     }
 
     /// The substring of `src` covered by a diagnostic's range, for asserting

@@ -414,8 +414,13 @@ impl SymbolTable {
 
     /// Every user-visible symbol across all scopes, as `(name, type)`, for
     /// language-server completion. Deduplicated by name (first occurrence wins).
-    /// Built-in method symbols (named `Type.method`) are excluded — those are
-    /// offered via member completion after `.`, not as bare identifiers.
+    /// Method symbols (named `Type.method`) are excluded — those are offered via
+    /// member completion after `.`, not as bare identifiers; see
+    /// [`SymbolTable::method_symbols`].
+    ///
+    /// Note this is scope-blind: it returns symbols from *every* scope, not just
+    /// the ones reachable from a given cursor position. Narrowing it would need
+    /// source spans on scopes, which blocks don't carry yet.
     pub fn all_symbols(&self) -> Vec<(String, DataType)> {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
@@ -429,6 +434,34 @@ impl SymbolTable {
                         .get_symbol_type(&(scope_id, *sym_id))
                         .unwrap_or(DataType::Unsolved);
                     out.push((name.clone(), ty));
+                }
+            }
+        }
+        out
+    }
+
+    /// Method symbols across all scopes as `(owning type, method name, type)`.
+    ///
+    /// These are stored under a dotted `Type.method` name. Covers both
+    /// user-defined methods (`function Str.exclaim(): Str { … }`) and the
+    /// built-ins seeded by [`SymbolTable::add_builtins`], so the language server
+    /// can offer everything callable after a `.`. Deduplicated by dotted name.
+    pub fn method_symbols(&self) -> Vec<(String, String, DataType)> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for (scope_id, scope) in self.0.iter().enumerate() {
+            for (sym_id, name) in &scope.name {
+                let Some((type_name, method_name)) = name.split_once('.') else {
+                    continue;
+                };
+                if type_name.is_empty() || method_name.is_empty() {
+                    continue;
+                }
+                if seen.insert(name.clone()) {
+                    let ty = self
+                        .get_symbol_type(&(scope_id, *sym_id))
+                        .unwrap_or(DataType::Unsolved);
+                    out.push((type_name.to_string(), method_name.to_string(), ty));
                 }
             }
         }

@@ -7,13 +7,27 @@ use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer};
 
+use crate::lsp::completion::CompletionSnapshot;
 use crate::lsp::{analysis, completion};
+
+/// An open document: its text plus the completion snapshot from the most recent
+/// revision that parsed.
+///
+/// `completions` deliberately lags the text. Mid-edit buffers usually don't
+/// parse — `foo.` while reaching for a method is the common case — and
+/// re-deriving symbols from unparseable text would leave completion with
+/// nothing but built-ins. Keeping the last good snapshot means completion still
+/// knows about the user's own functions and methods while they type.
+struct Document {
+    rope: Rope,
+    completions: CompletionSnapshot,
+}
 
 pub struct Backend {
     client: Client,
     /// Open documents, keyed by URI. A `Rope` gives cheap line/offset lookups
     /// for position conversion.
-    documents: DashMap<Url, Rope>,
+    documents: DashMap<Url, Document>,
 }
 
 impl Backend {
@@ -24,14 +38,36 @@ impl Backend {
         }
     }
 
-    /// Re-analyze a document and push diagnostics to the client.
-    async fn publish(&self, uri: Url) {
-        let diagnostics = match self.documents.get(&uri) {
-            Some(rope) => analysis::analyze(&rope),
-            None => return,
-        };
+    /// Replace a document's text, re-analyze it, and push diagnostics.
+    ///
+    /// `version` is echoed back to the client so it can discard diagnostics that
+    /// arrive out of order — with FULL sync each change spawns an independent
+    /// task, and nothing otherwise orders their publishes.
+    async fn update(&self, uri: Url, text: String, version: i32) {
+        let rope = Rope::from_str(&text);
+        let analysis = analysis::analyze(&rope);
+
+        match self.documents.get_mut(&uri) {
+            Some(mut doc) => {
+                doc.rope = rope;
+                // Only advance the snapshot when this revision parsed.
+                if let Some(completions) = analysis.completions {
+                    doc.completions = completions;
+                }
+            }
+            None => {
+                // A document that has never parsed still gets keywords and
+                // built-in methods.
+                let completions = analysis
+                    .completions
+                    .unwrap_or_else(|| completion::snapshot(&analysis::builtins_only()));
+                self.documents
+                    .insert(uri.clone(), Document { rope, completions });
+            }
+        }
+
         self.client
-            .publish_diagnostics(uri, diagnostics, None)
+            .publish_diagnostics(uri, analysis.diagnostics, Some(version))
             .await;
     }
 }
@@ -70,19 +106,19 @@ impl LanguageServer for Backend {
     }
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
-        let uri = params.text_document.uri;
-        self.documents
-            .insert(uri.clone(), Rope::from_str(&params.text_document.text));
-        self.publish(uri).await;
+        let doc = params.text_document;
+        self.update(doc.uri, doc.text, doc.version).await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
         // With FULL sync there is exactly one change holding the whole text.
         if let Some(change) = params.content_changes.into_iter().next_back() {
-            let uri = params.text_document.uri;
-            self.documents
-                .insert(uri.clone(), Rope::from_str(&change.text));
-            self.publish(uri).await;
+            self.update(
+                params.text_document.uri,
+                change.text,
+                params.text_document.version,
+            )
+            .await;
         }
     }
 
@@ -97,7 +133,11 @@ impl LanguageServer for Backend {
         let uri = params.text_document_position.text_document.uri;
         let pos = params.text_document_position.position;
         let items = match self.documents.get(&uri) {
-            Some(rope) => completion::completions(&rope, pos, params.context.as_ref()),
+            // Reuses the snapshot from the last revision that parsed — no
+            // re-parse on the completion path.
+            Some(doc) => {
+                completion::completions(&doc.rope, pos, params.context.as_ref(), &doc.completions)
+            }
             None => return Ok(None),
         };
         Ok(Some(CompletionResponse::Array(items)))
