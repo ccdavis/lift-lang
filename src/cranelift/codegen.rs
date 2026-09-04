@@ -306,13 +306,13 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
     ) -> Result<Option<Value>, String> {
         match expr {
             // Literals
-            Expr::Literal(lit) => Self::compile_literal_with_runtime(builder, lit, runtime_funcs),
+            Expr::Literal { value: lit, .. } => Self::compile_literal_with_runtime(builder, lit, runtime_funcs),
             Expr::RuntimeData(lit) => {
                 Self::compile_literal_with_runtime(builder, lit, runtime_funcs)
             }
 
             // Binary operations
-            Expr::BinaryExpr { left, op, right } => Self::compile_binary_expr(
+            Expr::BinaryExpr { left, op, right, .. } => Self::compile_binary_expr(
                 builder,
                 left,
                 op,
@@ -326,7 +326,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             ),
 
             // Unary operations
-            Expr::UnaryExpr { op, expr: inner } => Self::compile_unary_expr(
+            Expr::UnaryExpr { op, expr: inner, .. } => Self::compile_unary_expr(
                 builder,
                 op,
                 inner,
@@ -339,7 +339,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             ),
 
             // Output
-            Expr::Output { data } => {
+            Expr::Output { data, .. } => {
                 Self::compile_output(
                     builder,
                     data,
@@ -380,6 +380,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 cond,
                 then,
                 final_else,
+                ..
             } => Self::compile_if_expr(
                 builder,
                 cond,
@@ -393,7 +394,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 variables,
             ),
 
-            Expr::While { cond, body } => Self::compile_while_expr(
+            Expr::While { cond, body, .. } => Self::compile_while_expr(
                 builder,
                 cond,
                 body,
@@ -439,7 +440,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             ),
 
             // Collections
-            Expr::ListLiteral { data_type, data } => Self::compile_list_literal(
+            Expr::ListLiteral { data_type, data, .. } => Self::compile_list_literal(
                 builder,
                 data_type,
                 data,
@@ -455,6 +456,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 key_type,
                 value_type,
                 data,
+                ..
             } => Self::compile_map_literal(
                 builder,
                 key_type,
@@ -481,7 +483,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             ),
 
             // Built-in functions
-            Expr::Len { expr } => Self::compile_len(
+            Expr::Len { expr, .. } => Self::compile_len(
                 builder,
                 expr,
                 symbols,
@@ -511,10 +513,10 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             ),
 
             // Range
-            Expr::Range(start, end) => Self::compile_range(builder, start, end, runtime_funcs),
+            Expr::Range { start, end, .. } => Self::compile_range(builder, start, end, runtime_funcs),
 
             // Structs
-            Expr::StructLiteral { type_name, fields } => Self::compile_struct_literal(
+            Expr::StructLiteral { type_name, fields, .. } => Self::compile_struct_literal(
                 builder,
                 type_name,
                 fields,
@@ -526,7 +528,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 variables,
             ),
 
-            Expr::FieldAccess { expr, field_name } => Self::compile_field_access(
+            Expr::FieldAccess { expr, field_name, .. } => Self::compile_field_access(
                 builder,
                 expr,
                 field_name,

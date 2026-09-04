@@ -8,48 +8,45 @@
 use super::typecheck::typecheck;
 use super::{types_compatible, CompileError};
 use crate::symboltable::SymbolTable;
-use crate::syntax::{DataType, Expr, KeyData, LiteralData};
+use crate::syntax::{DataType, Expr, KeyData, LiteralData, Span};
 
 /// `[a, b, c]` — every element must have a type compatible with the first.
 pub(crate) fn list_literal(
     data_type: &DataType,
     data: &[Expr],
+    span: Span,
     symbols: &SymbolTable,
     scope: usize,
 ) -> Result<DataType, CompileError> {
-    if data.is_empty() {
+    let Some((first, rest)) = data.split_first() else {
         // Empty lists need explicit type annotation
         if matches!(data_type, DataType::Unsolved) {
             return Err(CompileError::typecheck(
                 "Cannot infer type for empty list. Please provide a type annotation.",
-                (0, 0),
+                span,
             ));
         }
         return Ok(DataType::List {
             element_type: Box::new(data_type.clone()),
         });
-    }
+    };
 
-    // Check all elements have compatible types
-    let mut element_types = Vec::new();
-    for elem in data {
-        element_types.push(typecheck(elem, symbols, scope)?);
-    }
-
-    let first_type = &element_types[0];
-    for elem_type in &element_types[1..] {
-        if !types_compatible(first_type, elem_type) {
+    // Every element must be compatible with the first; report at the odd one out.
+    let first_type = typecheck(first, symbols, scope)?;
+    for elem in rest {
+        let elem_type = typecheck(elem, symbols, scope)?;
+        if !types_compatible(&first_type, &elem_type) {
             return Err(CompileError::typecheck(
                 &format!(
                     "List elements must have compatible types, found {first_type:?} and {elem_type:?}"
                 ),
-                (0, 0),
+                elem.span(),
             ));
         }
     }
 
     Ok(DataType::List {
-        element_type: Box::new(first_type.clone()),
+        element_type: Box::new(first_type),
     })
 }
 
@@ -66,6 +63,7 @@ pub(crate) fn map_literal(
     key_type: &DataType,
     value_type: &DataType,
     data: &[(KeyData, Expr)],
+    span: Span,
     symbols: &SymbolTable,
     scope: usize,
 ) -> Result<DataType, CompileError> {
@@ -82,7 +80,7 @@ pub(crate) fn map_literal(
     } else {
         return Err(CompileError::typecheck(
             "Cannot infer key type for empty map. Please provide a type annotation.",
-            (0, 0),
+            span,
         ));
     };
 
@@ -94,11 +92,11 @@ pub(crate) fn map_literal(
     } else {
         return Err(CompileError::typecheck(
             "Cannot infer value type for empty map. Please provide a type annotation.",
-            (0, 0),
+            span,
         ));
     };
 
-    // Check all values match the inferred type
+    // Check all values match the inferred type; report at the offending value.
     for (_key, value) in data {
         let value_type_actual = typecheck(value, symbols, scope)?;
         if !types_compatible(&actual_value_type, &value_type_actual) {
@@ -107,7 +105,7 @@ pub(crate) fn map_literal(
                     "Map value type mismatch: expected {:?}, got {:?}",
                     actual_value_type, value_type_actual
                 ),
-                (0, 0),
+                value.span(),
             ));
         }
     }
@@ -130,15 +128,20 @@ pub(crate) fn runtime_map(
 }
 
 /// `start..end` — range literals are integer-bounded.
-pub(crate) fn range(start: &LiteralData, end: &LiteralData) -> Result<DataType, CompileError> {
+pub(crate) fn range(
+    start: &LiteralData,
+    end: &LiteralData,
+    span: Span,
+) -> Result<DataType, CompileError> {
     match (start, end) {
-        (LiteralData::Int(_), LiteralData::Int(_)) => Ok(DataType::Range(Box::new(Expr::Range(
-            start.clone(),
-            end.clone(),
-        )))),
+        (LiteralData::Int(_), LiteralData::Int(_)) => Ok(DataType::Range(Box::new(Expr::Range {
+            start: start.clone(),
+            end: end.clone(),
+            span,
+        }))),
         _ => Err(CompileError::typecheck(
             "Range literals must have integer bounds",
-            (0, 0),
+            span,
         )),
     }
 }

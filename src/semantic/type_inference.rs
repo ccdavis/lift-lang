@@ -3,7 +3,7 @@
 
 use super::{resolve_type_alias, types_compatible, DEBUG};
 use crate::symboltable::SymbolTable;
-use crate::syntax::{DataType, Expr, KeyData, LiteralData, Operator};
+use crate::syntax::{DataType, Expr, KeyData, LiteralData, Operator, Span};
 
 /// Type inference with symbol table lookup
 /// This function can resolve variable types and other context-dependent type information
@@ -13,7 +13,7 @@ pub fn determine_type_with_symbols(
     _scope: usize,
 ) -> Option<DataType> {
     match expression {
-        Expr::Literal(l) => Some(match l {
+        Expr::Literal { value: l, .. } => Some(match l {
             LiteralData::Int(_) => DataType::Int,
             LiteralData::Str(_) => DataType::Str,
             LiteralData::Flt(_) => DataType::Flt,
@@ -29,7 +29,9 @@ pub fn determine_type_with_symbols(
             var_type
         }
 
-        Expr::BinaryExpr { left, op, right } => {
+        Expr::BinaryExpr {
+            left, op, right, ..
+        } => {
             let left_type = determine_type_with_symbols(left, symbols, _scope)?;
             let right_type = determine_type_with_symbols(right, symbols, _scope)?;
 
@@ -320,7 +322,9 @@ pub fn determine_type_with_symbols(
             Some(DataType::TypeRef(type_name.clone()))
         }
 
-        Expr::FieldAccess { expr, field_name } => {
+        Expr::FieldAccess {
+            expr, field_name, ..
+        } => {
             // Get the expression's type
             let expr_type = determine_type_with_symbols(expr, symbols, _scope)?;
 
@@ -346,7 +350,7 @@ pub fn determine_type_with_symbols(
 /// This is a more limited version that only uses information in the expression itself
 pub fn determine_type(expression: &Expr) -> Option<DataType> {
     match expression {
-        Expr::Literal(l) => Some(match l {
+        Expr::Literal { value: l, .. } => Some(match l {
             LiteralData::Int(_) => DataType::Int,
             LiteralData::Str(_) => DataType::Str,
             LiteralData::Flt(_) => DataType::Flt,
@@ -360,7 +364,9 @@ pub fn determine_type(expression: &Expr) -> Option<DataType> {
             LiteralData::Bool(_) => DataType::Bool,
         }),
 
-        Expr::BinaryExpr { left, op, right } => {
+        Expr::BinaryExpr {
+            left, op, right, ..
+        } => {
             let left_type = determine_type(left)?;
             let right_type = determine_type(right)?;
 
@@ -394,6 +400,7 @@ pub fn determine_type(expression: &Expr) -> Option<DataType> {
                                 left: left.clone(),
                                 op: Operator::Range,
                                 right: right.clone(),
+                                span: Span::NONE,
                             })))
                         }
                         _ => None,
@@ -409,7 +416,9 @@ pub fn determine_type(expression: &Expr) -> Option<DataType> {
 
         Expr::Len { .. } => Some(DataType::Int),
 
-        Expr::ListLiteral { data_type, data } => {
+        Expr::ListLiteral {
+            data_type, data, ..
+        } => {
             let element_type = if !matches!(data_type, DataType::Unsolved) {
                 data_type.clone()
             } else if let Some(first) = data.first() {
@@ -449,6 +458,7 @@ pub fn determine_type(expression: &Expr) -> Option<DataType> {
             key_type,
             value_type,
             data,
+            ..
         } => {
             let actual_key_type = if !matches!(key_type, DataType::Unsolved) {
                 key_type.clone()
@@ -477,10 +487,14 @@ pub fn determine_type(expression: &Expr) -> Option<DataType> {
             })
         }
 
-        Expr::Range(start, end) => match (start, end) {
-            (LiteralData::Int(_), LiteralData::Int(_)) => Some(DataType::Range(Box::new(
-                Expr::Range(start.clone(), end.clone()),
-            ))),
+        Expr::Range { start, end, .. } => match (start, end) {
+            (LiteralData::Int(_), LiteralData::Int(_)) => {
+                Some(DataType::Range(Box::new(Expr::Range {
+                    start: start.clone(),
+                    end: end.clone(),
+                    span: Span::NONE,
+                })))
+            }
             _ => None,
         },
 

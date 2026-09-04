@@ -316,6 +316,7 @@ impl SymbolTable {
         let lambda = Expr::Lambda {
             value: func,
             environment: 0,
+            span: Span::NONE,
         };
 
         let def_func = Expr::DefineFunction {
@@ -536,7 +537,7 @@ impl SymbolTable {
                 } else {
                     // Try to infer type from value
                     match value.as_ref() {
-                        Expr::Literal(l) => Some(match l {
+                        Expr::Literal { value: l, .. } => Some(match l {
                             LiteralData::Int(_) => DataType::Int,
                             LiteralData::Flt(_) => DataType::Flt,
                             LiteralData::Str(_) => DataType::Str,

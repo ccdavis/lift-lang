@@ -10,7 +10,7 @@
 use super::typecheck::typecheck;
 use super::{resolve_type, types_compatible, CompileError};
 use crate::symboltable::SymbolTable;
-use crate::syntax::{DataType, Expr};
+use crate::syntax::{DataType, Expr, Span};
 
 /// `if cond { … } else { … }` — the condition must be boolean and both
 /// branches must have compatible types, since the `if` yields one of them.
@@ -18,6 +18,7 @@ pub(crate) fn if_expr(
     cond: &Expr,
     then: &Expr,
     final_else: &Expr,
+    span: Span,
     symbols: &SymbolTable,
     scope: usize,
 ) -> Result<DataType, CompileError> {
@@ -25,7 +26,7 @@ pub(crate) fn if_expr(
     if !matches!(cond_type, DataType::Bool) {
         return Err(CompileError::typecheck(
             &format!("If condition must be boolean, got {cond_type:?}"),
-            (0, 0),
+            cond.span(),
         ));
     }
 
@@ -50,7 +51,7 @@ pub(crate) fn if_expr(
     } else {
         Err(CompileError::typecheck(
             &format!("If branches must have compatible types, got {then_type:?} and {else_type:?}"),
-            (0, 0),
+            span,
         ))
     }
 }
@@ -67,7 +68,7 @@ pub(crate) fn while_expr(
     if !matches!(cond_type, DataType::Bool) {
         return Err(CompileError::typecheck(
             &format!("While condition must be boolean, got {cond_type:?}"),
-            (0, 0),
+            cond.span(),
         ));
     }
     typecheck(body, symbols, scope)?;
@@ -85,8 +86,9 @@ pub(crate) fn block(
     if body.is_empty() {
         Ok(DataType::Unsolved)
     } else {
-        // Type check all expressions. An error from a span-less sub-expression
-        // is located at the statement that contains it.
+        // Type check all expressions. Errors raised without a location (by the
+        // symbol table or type resolver, which have no node) are placed at the
+        // statement that triggered them.
         for expr in &body[..body.len() - 1] {
             typecheck(expr, symbols, environment).map_err(|e| e.or_span(expr.span()))?;
         }

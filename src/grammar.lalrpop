@@ -1,4 +1,5 @@
 use crate::syntax::{Operator,DataType,Param,KeywordArg,Expr, Function, LiteralData, KeyData, StructDef, Span};
+use lalrpop_util::ParseError;
 
 grammar;
 
@@ -11,9 +12,13 @@ match {
     _ // Everything else
 }
 
+// Every node records the byte range it was parsed from as `Span(l, r)`, using
+// LALRPOP's `@L` / `@R` location markers. Error reporting (CLI and language
+// server) relies on this: see `Expr::span`.
+
 // A complete program is a sequence of top-level expressions
 pub Program: Expr = {
-    <s:SemiSeparated<ProgramPartExpr>> => Expr::Program {body:s, environment: 0}.into(),  
+    <l:@L> <s:SemiSeparated<ProgramPartExpr>> <r:@R> => Expr::Program {body:s, environment: 0, span: Span(l, r)},
 };
 
 pub ProgramPartExpr: Expr = {
@@ -31,74 +36,77 @@ pub ProgramPartExpr: Expr = {
 
 
 ExprOutput: Expr =  {
-    "output(" <o:CommaSeparated<ProgramPartExpr>> ")" => Expr::Output { data: o}.into(),
+    <l:@L> "output(" <o:CommaSeparated<ProgramPartExpr>> ")" <r:@R> => Expr::Output { data: o, span: Span(l, r) },
 }
 
 ExprLen: Expr = {
-    "len(" <e:ProgramPartExpr> ")" => Expr::Len { expr: Box::new(e) }.into(),
+    <l:@L> "len(" <e:ProgramPartExpr> ")" <r:@R> => Expr::Len { expr: Box::new(e), span: Span(l, r) },
 }
 
 ExprBlock: Expr = {
-  "{" <s:SemiSeparated<ProgramPartExpr>>   "}" => Expr::Block {body:s, environment: 0}.into(),  
+  <l:@L> "{" <s:SemiSeparated<ProgramPartExpr>> "}" <r:@R> => Expr::Block {body:s, environment: 0, span: Span(l, r)},
 };
 
 ExprType: Expr = {
-    <l:@L> "type" <i:ident> "="  <d:DataType> <r:@R> => Expr::DefineType {type_name: i,definition: d,index: (0,0), span: Span(l, r)}.into(),
-    <l:@L> "type" <i:ident> "=" <n:int> "to"  <m:int> <r:@R> =>  Expr::DefineType {type_name: i,index: (0,0), definition: DataType::Range(Box::new(Expr::Range(n.into(),m.into()))), span: Span(l, r)}.into(),
-    <l:@L> "type" <i:ident> "=" <n:str> "to"  <m:str> <r:@R> =>  Expr::DefineType {type_name: i,index: (0,0), definition: DataType::Range(Box::new(Expr::Range(n.into(),m.into()))), span: Span(l, r)}.into(),
-    <l:@L> "type" <i:ident> "="  "List" "of" <d:DataType> <r:@R> => Expr::DefineType {type_name: i,definition: DataType::List {element_type: Box::new(d)},index: (0,0), span: Span(l, r)}.into(),
-    <l:@L> "type" <i:ident> "=" "Map" "of" <k:DataType> "to" <v:DataType> <r:@R> => Expr::DefineType {type_name: i,definition: DataType::Map {key_type: Box::new(k), value_type: Box::new(v)},index: (0,0), span: Span(l, r)}.into(),
+    <l:@L> "type" <i:ident> "="  <d:DataType> <r:@R> => Expr::DefineType {type_name: i,definition: d,index: (0,0), span: Span(l, r)},
+    <l:@L> "type" <i:ident> "=" <rl:@L> <n:int> "to"  <m:int> <rr:@R> <r:@R> =>  Expr::DefineType {type_name: i,index: (0,0), definition: DataType::Range(Box::new(Expr::Range { start: n.into(), end: m.into(), span: Span(rl, rr) })), span: Span(l, r)},
+    <l:@L> "type" <i:ident> "=" <rl:@L> <n:str> "to"  <m:str> <rr:@R> <r:@R> =>  Expr::DefineType {type_name: i,index: (0,0), definition: DataType::Range(Box::new(Expr::Range { start: n.into(), end: m.into(), span: Span(rl, rr) })), span: Span(l, r)},
+    <l:@L> "type" <i:ident> "="  "List" "of" <d:DataType> <r:@R> => Expr::DefineType {type_name: i,definition: DataType::List {element_type: Box::new(d)},index: (0,0), span: Span(l, r)},
+    <l:@L> "type" <i:ident> "=" "Map" "of" <k:DataType> "to" <v:DataType> <r:@R> => Expr::DefineType {type_name: i,definition: DataType::Map {key_type: Box::new(k), value_type: Box::new(v)},index: (0,0), span: Span(l, r)},
     <l:@L> "type" <i:ident> "=" "Set" "of" <d:DataType> <r:@R> => Expr::DefineType { type_name: i, definition: DataType::Set(Box::new(d)), index: (0,0), span: Span(l, r)},
     <l:@L> "type" <i:ident> "=" "(" <e:CommaSeparated<ident>> ")" <r:@R> => Expr::DefineType {type_name: i, definition: DataType::Enum(e), index: (0,0), span: Span(l, r)},
     <l:@L> "type" <i:ident> "=" "struct"  "(" <m:CommaSeparated<Param>> ")" <r:@R> =>Expr::DefineType{type_name: i.clone(),definition: DataType::Struct(Box::new(StructDef{name: i, fields: m})), index: (0,0), span: Span(l, r)},
 };
 
 ExprLet: Expr= {
-    <l:@L> "let" <n: ident> "=" <v:ProgramPartExpr> <rr:@R> => Expr::Let {var_name: n, data_type: DataType::Unsolved, index: (0,0), value: Box::new(v), mutable: false, span: Span(l, rr)}.into(),
-    <l:@L> "let" <n: ident>":" <d:DataType>  "=" <v:ProgramPartExpr> <rr:@R> => Expr::Let {var_name: n, data_type: d, index: (0,0), value: Box::new(v), mutable: false, span: Span(l, rr)}.into(),
-    <l:@L> "let" "var" <n: ident> "=" <v:ProgramPartExpr> <rr:@R> => Expr::Let {var_name: n, data_type: DataType::Unsolved, index: (0,0), value: Box::new(v), mutable: true, span: Span(l, rr)}.into(),
-    <l:@L> "let" "var" <n: ident>":" <d:DataType>  "=" <v:ProgramPartExpr> <rr:@R> => Expr::Let {var_name: n, data_type: d, index: (0,0), value: Box::new(v), mutable: true, span: Span(l, rr)}.into(),
+    <l:@L> "let" <n: ident> "=" <v:ProgramPartExpr> <r:@R> => Expr::Let {var_name: n, data_type: DataType::Unsolved, index: (0,0), value: Box::new(v), mutable: false, span: Span(l, r)},
+    <l:@L> "let" <n: ident>":" <d:DataType>  "=" <v:ProgramPartExpr> <r:@R> => Expr::Let {var_name: n, data_type: d, index: (0,0), value: Box::new(v), mutable: false, span: Span(l, r)},
+    <l:@L> "let" "var" <n: ident> "=" <v:ProgramPartExpr> <r:@R> => Expr::Let {var_name: n, data_type: DataType::Unsolved, index: (0,0), value: Box::new(v), mutable: true, span: Span(l, r)},
+    <l:@L> "let" "var" <n: ident>":" <d:DataType>  "=" <v:ProgramPartExpr> <r:@R> => Expr::Let {var_name: n, data_type: d, index: (0,0), value: Box::new(v), mutable: true, span: Span(l, r)},
 };
 
-ExprIf: Expr = "if" <cond:ExprLogicOr> <then_block:ExprBlock> <else_part:ElsePart> => {
+ExprIf: Expr = <l:@L> "if" <cond:ExprLogicOr> <then_block:ExprBlock> <else_part:ElsePart> <r:@R> => {
     Expr::If {
-        cond: Box::new(cond), 
-        then: Box::new(then_block), 
-        final_else: Box::new(else_part)
-    }.into()
+        cond: Box::new(cond),
+        then: Box::new(then_block),
+        final_else: Box::new(else_part),
+        span: Span(l, r),
+    }
 };
 
 ElsePart: Expr = {
-    "else" "if" <cond:ExprLogicOr> <then_block:ExprBlock> <else_part:ElsePart> => {
+    // `else if` becomes a nested `If` whose span starts at its own `if`.
+    "else" <l:@L> "if" <cond:ExprLogicOr> <then_block:ExprBlock> <else_part:ElsePart> <r:@R> => {
         Expr::If {
             cond: Box::new(cond),
             then: Box::new(then_block),
-            final_else: Box::new(else_part)
+            final_else: Box::new(else_part),
+            span: Span(l, r),
         }
     },
     "else" <block:ExprBlock> => block,
     // Optional else - if no else is provided, return Unit
     () => Expr::Unit,
 };
-ExprWhile: Expr =  "while" <c:ExprLogicOr> <b:ExprBlock> => Expr::While { cond: Box::new(c), body: Box::new(b)}.into();
+ExprWhile: Expr =  <l:@L> "while" <c:ExprLogicOr> <b:ExprBlock> <r:@R> => Expr::While { cond: Box::new(c), body: Box::new(b), span: Span(l, r)};
 ExprDefineFunction: Expr  = {
-    // Regular function: function name(...)
-    <l:@L> "function" <n: ident> <ne:@R> <f:DefFunction> => Expr::DefineFunction {fn_name: n, index: (0,0), value: Box::new(f), span: Span(l, ne)}.into(),
+    // Regular function: function name(...). The definition's span is its
+    // header (`function name`); the Lambda inside spans the signature + body.
+    <l:@L> "function" <n: ident> <ne:@R> <f:DefFunction> => Expr::DefineFunction {fn_name: n, index: (0,0), value: Box::new(f), span: Span(l, ne)},
     // Method function: function Type.name(...)
-    <l:@L> "function" <t: TypeName> "." <n: ident> <ne:@R> <f:MethodDefFunction> => {
+    <l:@L> "function" <t: TypeName> "." <n: ident> <ne:@R> <f:DefFunction> => {
         let mut func_expr = f;
         if let Expr::Lambda { ref mut value, .. } = func_expr {
             value.receiver_type = Some(t.clone());
         }
-        Expr::DefineFunction {fn_name: format!("{}.{}", t, n), index: (0,0), value: Box::new(func_expr), span: Span(l, ne)}.into()
+        Expr::DefineFunction {fn_name: format!("{}.{}", t, n), index: (0,0), value: Box::new(func_expr), span: Span(l, ne)}
     },
 };
-ExprLambda: Expr = "Lambda" <f:LambdaFunction> => Expr::Lambda { value: f, environment: 0}.into();
+ExprLambda: Expr = <l:@L> "Lambda" <f:LambdaFunction> <r:@R> => Expr::Lambda { value: f, environment: 0, span: Span(l, r)};
 
-DefFunction: Expr = "(" <pm:CommaSeparated<Param>> ")" ":" <rt:DataType> <b:ExprBlock> => Expr::Lambda { value: Function { body: Box::new(b), params: pm, return_type: rt, receiver_type: None, builtin: None}, environment: 0}.into();
-MethodDefFunction: Expr = "(" <pm:CommaSeparated<Param>> ")" ":" <rt:DataType> <b:ExprBlock> => Expr::Lambda { value: Function { body: Box::new(b), params: pm, return_type: rt, receiver_type: None, builtin: None}, environment: 0}.into();
-LambdaFunction: Function = "(" <lpm:CommaSeparated<Param>> ")"  ":" <dt:DataType> <b:ExprBlock> => Function { params: lpm, body: Box::new(b), return_type: dt, receiver_type: None, builtin: None };  
-  
+DefFunction: Expr = <l:@L> <f:LambdaFunction> <r:@R> => Expr::Lambda { value: f, environment: 0, span: Span(l, r)};
+LambdaFunction: Function = "(" <lpm:CommaSeparated<Param>> ")"  ":" <dt:DataType> <b:ExprBlock> => Function { params: lpm, body: Box::new(b), return_type: dt, receiver_type: None, builtin: None };
+
 ExprAssign = {
     //DiscardResult,
     AssignResult,
@@ -107,14 +115,15 @@ ExprAssign = {
 
 AssignResult: Expr  = {
     // Simple variable assignment
-    <l:@L> <v:ident> ":=" <p:ProgramPartExpr> <r:@R> => Expr::Assign { name: v.to_string(), value: Box::new(p), index: (0,0), span: Span(l, r)}.into(),
+    <l:@L> <v:ident> ":=" <p:ProgramPartExpr> <r:@R> => Expr::Assign { name: v.to_string(), value: Box::new(p), index: (0,0), span: Span(l, r)},
     // Field assignment: expr.field := value
-    <e:Postfix> "." <field:ident> ":=" <p:ProgramPartExpr> => Expr::FieldAssign {
+    <l:@L> <e:Postfix> "." <field:ident> ":=" <p:ProgramPartExpr> <r:@R> => Expr::FieldAssign {
         expr: Box::new(e),
         field_name: field,
         value: Box::new(p),
-        index: (0, 0)
-    }.into(),
+        index: (0, 0),
+        span: Span(l, r),
+    },
 };
 
 //DiscardResult: Expr = {
@@ -127,7 +136,7 @@ ExprLogicAnd = ExprInfix<ExprLogicAnd, OpLogicAnd, ExprLogicNot>;
 OpLogicAnd: Operator = "and" => Operator::And;
 
 ExprLogicNot: Expr = {
-    "not" <e:ExprLogicNot> => Expr::UnaryExpr { op: Operator::Not, expr: Box::new(e) },
+    <l:@L> "not" <e:ExprLogicNot> <r:@R> => Expr::UnaryExpr { op: Operator::Not, expr: Box::new(e), span: Span(l, r) },
     ExprEquality,
 };
 
@@ -143,31 +152,32 @@ OpComparison: Operator = {
     ">" => Operator::Gt,
     ">=" => Operator::Gte,
     "<" => Operator::Lt,
-    "<=" => Operator::Lte,    
+    "<=" => Operator::Lte,
 }
 
 // Range expressions have lower precedence than arithmetic
 ExprRange: Expr = {
-    <l:ExprArithmetic> ".." <r:ExprArithmetic> => {
-        // For now, we'll create a BinaryExpr with a special Range operator
-        // This will be handled properly in the interpreter
+    <l:@L> <a:ExprArithmetic> ".." <b:ExprArithmetic> <r:@R> => {
+        // A range is a BinaryExpr with the Range operator; the interpreter
+        // and type checker treat it specially.
         Expr::BinaryExpr {
-            left: Box::new(l),
+            left: Box::new(a),
             op: Operator::Range,
-            right: Box::new(r),
+            right: Box::new(b),
+            span: Span(l, r),
         }
     },
     ExprArithmetic,
 }
 
 
-ExprArithmetic: Expr = {	      
-    <l:ExprArithmetic> "+" <r:Factor> => Expr::add(l, r).into(),
-    <l:ExprArithmetic> "-" <r:Factor> => Expr::sub(l, r).into(),
+ExprArithmetic: Expr = {
+    <l:@L> <a:ExprArithmetic> "+" <b:Factor> <r:@R> => Expr::add(a, b, Span(l, r)),
+    <l:@L> <a:ExprArithmetic> "-" <b:Factor> <r:@R> => Expr::sub(a, b, Span(l, r)),
     Factor,
 };
 
-SemiSeparated<T>: Vec<T> = { 
+SemiSeparated<T>: Vec<T> = {
     <s:(<T> ";")*> <e:T?> => match e {
         None => s,
         Some(e) => {
@@ -180,18 +190,20 @@ SemiSeparated<T>: Vec<T> = {
 
 
 Factor: Expr = {
-    <l:Factor> "*" <r:Term> => Expr::mul(l, r).into(),
-    <l:Factor> "/" <r:Term> => Expr::div(l, r).into(),
+    <l:@L> <a:Factor> "*" <b:Term> <r:@R> => Expr::mul(a, b, Span(l, r)),
+    <l:@L> <a:Factor> "/" <b:Term> <r:@R> => Expr::div(a, b, Span(l, r)),
     Term,
 };
 
 Term: Expr = {
     Postfix,
-    "-" <t:Term> => {
-        match &t {
-            Expr::Literal(LiteralData::Int(n)) => Expr::Literal(LiteralData::Int(-n)),
-            Expr::Literal(LiteralData::Flt(f)) => Expr::Literal(LiteralData::Flt(-f)),
-            _ => Expr::sub(Expr::Literal(LiteralData::Int(0)), t),
+    // Unary minus: fold into a negative literal where possible, otherwise `0 - t`.
+    <l:@L> "-" <t:Term> <r:@R> => {
+        let span = Span(l, r);
+        match t {
+            Expr::Literal { value: LiteralData::Int(n), .. } => Expr::Literal { value: LiteralData::Int(-n), span },
+            Expr::Literal { value: LiteralData::Flt(f), .. } => Expr::Literal { value: LiteralData::Flt(-f), span },
+            t => Expr::sub(Expr::Literal { value: LiteralData::Int(0), span: Span(l, l) }, t, span),
         }
     },
 };
@@ -205,27 +217,30 @@ Postfix: Expr = {
         args,
         span: Span(l, r)
     },
-    <e:Postfix> "." <field:ident> => Expr::FieldAccess {
+    <l:@L> <e:Postfix> "." <field:ident> <r:@R> => Expr::FieldAccess {
         expr: Box::new(e),
         field_name: field,
+        span: Span(l, r),
     },
     Atom,
 };
 
 Atom: Expr = {
     "(" <e:ProgramPartExpr> ")" => e,
-    LiteralData => Expr::Literal(<>),
-    "[" <elements:CommaSeparated<ProgramPartExpr>> "]" => {
+    <l:@L> <d:LiteralData> <r:@R> => Expr::Literal { value: d, span: Span(l, r) },
+    <l:@L> "[" <elements:CommaSeparated<ProgramPartExpr>> "]" <r:@R> => {
         Expr::ListLiteral {
             data_type: DataType::Unsolved,
             data: elements,
+            span: Span(l, r),
         }
     },
-    "#" "{" <pairs:CommaSeparated<MapPair>> "}" => {
+    <l:@L> "#" "{" <pairs:CommaSeparated<MapPair>> "}" <r:@R> => {
         Expr::MapLiteral {
             key_type: DataType::Unsolved,
             value_type: DataType::Unsolved,
             data: pairs,
+            span: Span(l, r),
         }
     },
     // Function call or struct literal: name(arg: value, ...)
@@ -235,16 +250,16 @@ Atom: Expr = {
 };
 
 KeywordArg: KeywordArg = {
-	<k:ident> ":" <e:ProgramPartExpr> => KeywordArg { name: k.to_string(),value: e},
+	<l:@L> <k:ident> ":" <e:ProgramPartExpr> <r:@R> => KeywordArg { name: k.to_string(), value: e, span: Span(l, r)},
 }
 
 MapPair: (KeyData, Expr) = {
-    <k:LiteralData> ":" <v:ProgramPartExpr> => {
+    <k:LiteralData> ":" <v:ProgramPartExpr> =>? {
         match k {
-            LiteralData::Int(i) => (KeyData::Int(i), v),
-            LiteralData::Str(s) => (KeyData::Str(s), v),
-            LiteralData::Bool(b) => (KeyData::Bool(b), v),
-            LiteralData::Flt(_) => panic!("Float keys are not supported in maps"),
+            LiteralData::Int(i) => Ok((KeyData::Int(i), v)),
+            LiteralData::Str(s) => Ok((KeyData::Str(s), v)),
+            LiteralData::Bool(b) => Ok((KeyData::Bool(b), v)),
+            LiteralData::Flt(_) => Err(ParseError::User { error: "Float keys are not supported in maps" }),
         }
     },
 }
@@ -266,7 +281,7 @@ pub DataType : DataType = {
     <i:ident> => DataType::TypeRef(i), // Custom type reference
 };
 
-CommaSeparated<T>: Vec<T> = { 
+CommaSeparated<T>: Vec<T> = {
     <v:(<T> ",")*> <e:T?> => match e {
         None => v,
         Some(e) => {
@@ -282,14 +297,14 @@ pub LiteralData: LiteralData = {
     int => LiteralData::from(<>),
     flt => LiteralData::from(<>),
     str => LiteralData::from(<>),
-    bool => LiteralData::from(<>),  
+    bool => LiteralData::from(<>),
 };
 
 flt: f64 = {
   <s:r"[0-9]+\.[0-9]+"> => s.parse().unwrap(),
 };
 
-str: String= {  
+str: String= {
   <i:r"'([^'])*'"> => i.to_string(),
 };
 
@@ -318,8 +333,7 @@ TypeName: String = {
 };
 
 ExprInfix<Lt, Op, Rt>: Expr = {
-    <lt:Lt> <op:Op> <rt:Rt> =>
-        Expr::BinaryExpr { left: Box::new(lt), op, right: Box::new(rt)} ,
+    <l:@L> <lt:Lt> <op:Op> <rt:Rt> <r:@R> =>
+        Expr::BinaryExpr { left: Box::new(lt), op, right: Box::new(rt), span: Span(l, r) },
     Rt,
 }
-

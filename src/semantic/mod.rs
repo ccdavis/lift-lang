@@ -85,10 +85,11 @@ impl CompileError {
 
     /// Use `fallback` as this error's location if it has none of its own.
     ///
-    /// Most type errors are raised deep inside an expression whose node
-    /// carries no span. As the error propagates out, each enclosing construct
-    /// that does know its location offers it, so the diagnostic lands on the
-    /// statement containing the problem rather than at the start of the file.
+    /// Every AST node carries a span and reports its errors with it. The
+    /// symbol table and the type resolver have no node to speak of, so their
+    /// errors (duplicate definitions, unknown type names) are raised without
+    /// a location; the enclosing statement supplies one as the error
+    /// propagates out.
     pub fn or_span(mut self, fallback: Span) -> Self {
         if self.span.is_none() {
             self.span = fallback;

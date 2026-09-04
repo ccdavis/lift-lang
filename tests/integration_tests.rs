@@ -12,7 +12,7 @@ use lift_lang::grammar;
 
 pub fn make_literal_int(v: i64) -> Box<Expr> {
     let l = LiteralData::from(v);
-    Box::new(Expr::Literal(l))
+    Box::new(Expr::literal(l))
 }
 
 // Helper function for integration tests
@@ -264,48 +264,48 @@ fn test_interpreter_arithmetic() {
     let mut ast = parser.parse("5 + 3").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(8)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(8)));
 
     // Test float arithmetic
     let mut ast = parser.parse("10.5 - 3.5").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Flt(7.0)));
+    assert_eq!(result, Expr::literal(LiteralData::Flt(7.0)));
 
     // Test multiplication and division
     let mut ast = parser.parse("4 * 5").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(20)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(20)));
 
     let mut ast = parser.parse("20 / 4").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(5)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(5)));
 
     // Test negative integer arithmetic
     let mut ast = parser.parse("-10 + 5").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(-5)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(-5)));
 
     // Test negative float arithmetic
     let mut ast = parser.parse("-7.5 + 2.5").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Flt(-5.0)));
+    assert_eq!(result, Expr::literal(LiteralData::Flt(-5.0)));
 
     // Test multiplication with negative numbers
     let mut ast = parser.parse("-4 * 3").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(-12)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(-12)));
 
     // Test division with negative numbers
     let mut ast = parser.parse("-20 / 4").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(-5)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(-5)));
 }
 
 #[test]
@@ -319,7 +319,7 @@ fn test_interpreter_string_operations() {
     let result = ast.interpret(&mut symbols, 0).unwrap();
     assert_eq!(
         result,
-        Expr::Literal(LiteralData::Str("'Hello World'".into()))
+        Expr::literal(LiteralData::Str("'Hello World'".into()))
     );
 }
 
@@ -332,23 +332,23 @@ fn test_interpreter_comparison() {
     let mut ast = parser.parse("5 < 10").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Bool(true)));
+    assert_eq!(result, Expr::literal(LiteralData::Bool(true)));
 
     let mut ast = parser.parse("10 >= 10").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Bool(true)));
+    assert_eq!(result, Expr::literal(LiteralData::Bool(true)));
 
     // Test equality
     let mut ast = parser.parse("5 = 5").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Bool(true)));
+    assert_eq!(result, Expr::literal(LiteralData::Bool(true)));
 
     let mut ast = parser.parse("5 <> 10").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Bool(true)));
+    assert_eq!(result, Expr::literal(LiteralData::Bool(true)));
 }
 
 #[test]
@@ -360,13 +360,13 @@ fn test_interpreter_logical_operations() {
     let mut ast = parser.parse("true and false").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Bool(false)));
+    assert_eq!(result, Expr::literal(LiteralData::Bool(false)));
 
     // Test OR
     let mut ast = parser.parse("true or false").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Bool(true)));
+    assert_eq!(result, Expr::literal(LiteralData::Bool(true)));
 }
 
 #[test]
@@ -378,13 +378,13 @@ fn test_interpreter_variables() {
     let mut ast = parser.parse("{let x = 10; x + 5}").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(15)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(15)));
 
     // Test multiple variables
     let mut ast = parser.parse("{let x = 5; let y = 10; x * y}").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(50)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(50)));
 }
 
 #[test]
@@ -396,13 +396,13 @@ fn test_interpreter_if_else() {
     let mut ast = parser.parse("if true { 10 } else { 20 }").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(10)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(10)));
 
     // Test false branch
     let mut ast = parser.parse("if false { 10 } else { 20 }").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(20)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(20)));
 
     // Test with condition expression
     let mut ast = parser
@@ -410,7 +410,7 @@ fn test_interpreter_if_else() {
         .unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(10)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(10)));
 }
 
 #[test]
@@ -422,7 +422,7 @@ fn test_interpreter_while_loop() {
     let mut ast = parser.parse("{let x = 5; x}").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(5)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(5)));
 }
 
 #[test]
@@ -436,7 +436,7 @@ fn test_interpreter_functions() {
         .unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(25)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(25)));
 
     // Test function with multiple parameters
     let mut ast = parser
@@ -444,7 +444,7 @@ fn test_interpreter_functions() {
         .unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(10)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(10)));
 }
 
 #[test]
@@ -456,19 +456,19 @@ fn test_negative_numbers() {
     let mut ast = parser.parse("{let x = -42; x}").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(-42)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(-42)));
 
     // Test negative floats in let statements
     let mut ast = parser.parse("{let pi = -3.14; pi}").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Flt(-3.14)));
+    assert_eq!(result, Expr::literal(LiteralData::Flt(-3.14)));
 
     // Test negative numbers in comparisons
     let mut ast = parser.parse("-5 < 0").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Bool(true)));
+    assert_eq!(result, Expr::literal(LiteralData::Bool(true)));
 
     // Test negative numbers in function arguments
     let mut ast = parser
@@ -476,7 +476,7 @@ fn test_negative_numbers() {
         .unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(10)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(10)));
 }
 
 #[test]
@@ -490,7 +490,7 @@ fn test_interpreter_nested_blocks() {
         .unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(15)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(15)));
 }
 
 #[test]
@@ -502,13 +502,13 @@ fn test_interpreter_complex_expressions() {
     let mut ast = parser.parse("2 + 3 * 4").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(14)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(14)));
 
     // Test parentheses
     let mut ast = parser.parse("(2 + 3) * 4").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(20)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(20)));
 }
 
 #[test]
@@ -526,7 +526,7 @@ fn test_interpreter_fibonacci() {
     let mut ast = parser.parse(program).unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(6))); // 3 + 2 + 1 + 0
+    assert_eq!(result, Expr::literal(LiteralData::Int(6))); // 3 + 2 + 1 + 0
 }
 
 #[test]
@@ -544,7 +544,7 @@ fn test_interpreter_factorial() {
     let mut ast = parser.parse(program).unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(120)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(120)));
 }
 
 #[test]
@@ -558,7 +558,7 @@ fn test_interpreter_type_inference() {
         .unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Bool(true)));
+    assert_eq!(result, Expr::literal(LiteralData::Bool(true)));
 }
 
 #[test]
@@ -582,7 +582,7 @@ fn test_interpreter_else_if() {
     let mut ast = parser.parse(program).unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Str("'C'".into())));
+    assert_eq!(result, Expr::literal(LiteralData::Str("'C'".into())));
 
     // Test multiple else if conditions
     let program = "{
@@ -600,7 +600,7 @@ fn test_interpreter_else_if() {
     let mut ast = parser.parse(program).unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Str("'exact'".into())));
+    assert_eq!(result, Expr::literal(LiteralData::Str("'exact'".into())));
 }
 
 #[test]
@@ -618,7 +618,7 @@ fn test_interpreter_if_without_else() {
     let mut ast = parser.parse("if true { 42 }").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(42)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(42)));
 }
 
 #[test]
@@ -645,7 +645,7 @@ fn test_interpreter_nested_if_else() {
     let result = ast.interpret(&mut symbols, 0).unwrap();
     assert_eq!(
         result,
-        Expr::Literal(LiteralData::Str("'both true'".into()))
+        Expr::literal(LiteralData::Str("'both true'".into()))
     );
 }
 
@@ -660,14 +660,14 @@ fn test_lt_file_else_if() {
 fn test_lt_file_if_no_else() {
     let result = run_lift_file("tests/test_if_no_else.lt").unwrap();
     // The test file outputs 'Greater than 5' and returns 42
-    assert_eq!(result, Expr::Literal(LiteralData::Int(42)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(42)));
 }
 
 #[test]
 fn test_lt_file_typechecker() {
     let result = run_lift_file("tests/test_typechecker.lt").unwrap();
     // This file returns 6 (x + 1 since x < y)
-    assert_eq!(result, Expr::Literal(LiteralData::Int(6)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(6)));
 }
 
 #[test]
@@ -717,7 +717,7 @@ fn test_lt_file_recursion_depth() {
         .spawn(|| {
             let result = run_lift_file("tests/test_recursion_depth.lt").unwrap();
             // Should return 0 after counting down from 30
-            assert_eq!(result, Expr::Literal(LiteralData::Int(0)));
+            assert_eq!(result, Expr::literal(LiteralData::Int(0)));
         })
         .unwrap();
     handle.join().unwrap();
@@ -732,19 +732,19 @@ fn test_comments() {
     let mut ast = parser.parse("42 // This is a comment").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(42)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(42)));
 
     // Test block comment
     let mut ast = parser.parse("/* comment */ 100").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(100)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(100)));
 
     // Test inline block comment in expression
     let mut ast = parser.parse("5 /* inline */ + /* another */ 3").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(8)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(8)));
 
     // Test comment in block
     let mut ast = parser
@@ -760,7 +760,7 @@ fn test_comments() {
         .unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(15)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(15)));
 }
 
 #[test]
@@ -782,8 +782,8 @@ fn test_list_literals() {
     match result {
         Expr::RuntimeList { data, .. } => {
             assert_eq!(data.len(), 5);
-            assert_eq!(data[0], Expr::Literal(LiteralData::Int(1)));
-            assert_eq!(data[4], Expr::Literal(LiteralData::Int(5)));
+            assert_eq!(data[0], Expr::literal(LiteralData::Int(1)));
+            assert_eq!(data[4], Expr::literal(LiteralData::Int(5)));
         }
         _ => panic!("Expected RuntimeList, got {:?}", result),
     }
@@ -795,8 +795,8 @@ fn test_list_literals() {
     match result {
         Expr::RuntimeList { data, .. } => {
             assert_eq!(data.len(), 2);
-            assert_eq!(data[0], Expr::Literal(LiteralData::Str("'hello'".into())));
-            assert_eq!(data[1], Expr::Literal(LiteralData::Str("'world'".into())));
+            assert_eq!(data[0], Expr::literal(LiteralData::Str("'hello'".into())));
+            assert_eq!(data[1], Expr::literal(LiteralData::Str("'world'".into())));
         }
         _ => panic!("Expected RuntimeList, got {:?}", result),
     }
@@ -808,9 +808,9 @@ fn test_list_literals() {
     match result {
         Expr::RuntimeList { data, .. } => {
             assert_eq!(data.len(), 3);
-            assert_eq!(data[0], Expr::Literal(LiteralData::Int(3)));
-            assert_eq!(data[1], Expr::Literal(LiteralData::Int(12)));
-            assert_eq!(data[2], Expr::Literal(LiteralData::Int(5)));
+            assert_eq!(data[0], Expr::literal(LiteralData::Int(3)));
+            assert_eq!(data[1], Expr::literal(LiteralData::Int(12)));
+            assert_eq!(data[2], Expr::literal(LiteralData::Int(5)));
         }
         _ => panic!("Expected RuntimeList, got {:?}", result),
     }
@@ -825,8 +825,8 @@ fn test_list_literals() {
             match &data[0] {
                 Expr::RuntimeList { data: inner, .. } => {
                     assert_eq!(inner.len(), 2);
-                    assert_eq!(inner[0], Expr::Literal(LiteralData::Int(1)));
-                    assert_eq!(inner[1], Expr::Literal(LiteralData::Int(2)));
+                    assert_eq!(inner[0], Expr::literal(LiteralData::Int(1)));
+                    assert_eq!(inner[1], Expr::literal(LiteralData::Int(2)));
                 }
                 _ => panic!("Expected nested RuntimeList"),
             }
@@ -849,15 +849,15 @@ fn test_map_literals() {
             assert_eq!(data.len(), 3);
             assert_eq!(
                 data.get(&KeyData::Int(1)),
-                Some(&Expr::Literal(LiteralData::Str("'one'".into())))
+                Some(&Expr::literal(LiteralData::Str("'one'".into())))
             );
             assert_eq!(
                 data.get(&KeyData::Int(2)),
-                Some(&Expr::Literal(LiteralData::Str("'two'".into())))
+                Some(&Expr::literal(LiteralData::Str("'two'".into())))
             );
             assert_eq!(
                 data.get(&KeyData::Int(3)),
-                Some(&Expr::Literal(LiteralData::Str("'three'".into())))
+                Some(&Expr::literal(LiteralData::Str("'three'".into())))
             );
         }
         _ => panic!("Expected RuntimeMap, got {:?}", result),
@@ -872,11 +872,11 @@ fn test_map_literals() {
             assert_eq!(data.len(), 2);
             assert_eq!(
                 data.get(&KeyData::Str("'hello'".into())),
-                Some(&Expr::Literal(LiteralData::Int(1)))
+                Some(&Expr::literal(LiteralData::Int(1)))
             );
             assert_eq!(
                 data.get(&KeyData::Str("'world'".into())),
-                Some(&Expr::Literal(LiteralData::Int(2)))
+                Some(&Expr::literal(LiteralData::Int(2)))
             );
         }
         _ => panic!("Expected RuntimeMap, got {:?}", result),
@@ -891,11 +891,11 @@ fn test_map_literals() {
             assert_eq!(data.len(), 2);
             assert_eq!(
                 data.get(&KeyData::Bool(true)),
-                Some(&Expr::Literal(LiteralData::Str("'yes'".into())))
+                Some(&Expr::literal(LiteralData::Str("'yes'".into())))
             );
             assert_eq!(
                 data.get(&KeyData::Bool(false)),
-                Some(&Expr::Literal(LiteralData::Str("'no'".into())))
+                Some(&Expr::literal(LiteralData::Str("'no'".into())))
             );
         }
         _ => panic!("Expected RuntimeMap, got {:?}", result),
@@ -910,15 +910,15 @@ fn test_map_literals() {
             assert_eq!(data.len(), 3);
             assert_eq!(
                 data.get(&KeyData::Int(1)),
-                Some(&Expr::Literal(LiteralData::Int(15)))
+                Some(&Expr::literal(LiteralData::Int(15)))
             );
             assert_eq!(
                 data.get(&KeyData::Int(2)),
-                Some(&Expr::Literal(LiteralData::Int(40)))
+                Some(&Expr::literal(LiteralData::Int(40)))
             );
             assert_eq!(
                 data.get(&KeyData::Int(3)),
-                Some(&Expr::Literal(LiteralData::Int(25)))
+                Some(&Expr::literal(LiteralData::Int(25)))
             );
         }
         _ => panic!("Expected RuntimeMap, got {:?}", result),
@@ -940,8 +940,8 @@ fn test_nested_collections() {
             match data.get(&KeyData::Int(1)) {
                 Some(Expr::RuntimeList { data: list, .. }) => {
                     assert_eq!(list.len(), 3);
-                    assert_eq!(list[0], Expr::Literal(LiteralData::Int(1)));
-                    assert_eq!(list[2], Expr::Literal(LiteralData::Int(3)));
+                    assert_eq!(list[0], Expr::literal(LiteralData::Int(1)));
+                    assert_eq!(list[2], Expr::literal(LiteralData::Int(3)));
                 }
                 _ => panic!("Expected RuntimeList as map value"),
             }
@@ -961,7 +961,7 @@ fn test_nested_collections() {
                     assert_eq!(map.len(), 1);
                     assert_eq!(
                         map.get(&KeyData::Int(1)),
-                        Some(&Expr::Literal(LiteralData::Str("'one'".into())))
+                        Some(&Expr::literal(LiteralData::Str("'one'".into())))
                     );
                 }
                 _ => panic!("Expected RuntimeMap in list"),
@@ -984,7 +984,7 @@ fn test_nested_collections() {
                     assert_eq!(inner.len(), 1);
                     assert_eq!(
                         inner.get(&KeyData::Int(1)),
-                        Some(&Expr::Literal(LiteralData::Str("'one'".into())))
+                        Some(&Expr::literal(LiteralData::Str("'one'".into())))
                     );
                 }
                 _ => panic!("Expected nested RuntimeMap"),
@@ -1006,7 +1006,7 @@ fn test_collections_in_variables() {
     match result {
         Expr::RuntimeList { data, .. } => {
             assert_eq!(data.len(), 3);
-            assert_eq!(data[1], Expr::Literal(LiteralData::Int(2)));
+            assert_eq!(data[1], Expr::literal(LiteralData::Int(2)));
         }
         _ => panic!("Expected RuntimeList, got {:?}", result),
     }
@@ -1022,7 +1022,7 @@ fn test_collections_in_variables() {
             assert_eq!(data.len(), 2);
             assert_eq!(
                 data.get(&KeyData::Int(1)),
-                Some(&Expr::Literal(LiteralData::Str("'one'".into())))
+                Some(&Expr::literal(LiteralData::Str("'one'".into())))
             );
         }
         _ => panic!("Expected RuntimeMap, got {:?}", result),
@@ -1037,9 +1037,9 @@ fn test_collections_in_variables() {
     match result {
         Expr::RuntimeList { data, .. } => {
             assert_eq!(data.len(), 3);
-            assert_eq!(data[0], Expr::Literal(LiteralData::Int(10)));
-            assert_eq!(data[1], Expr::Literal(LiteralData::Int(20)));
-            assert_eq!(data[2], Expr::Literal(LiteralData::Int(30)));
+            assert_eq!(data[0], Expr::literal(LiteralData::Int(10)));
+            assert_eq!(data[1], Expr::literal(LiteralData::Int(20)));
+            assert_eq!(data[2], Expr::literal(LiteralData::Int(30)));
         }
         _ => panic!("Expected RuntimeList, got {:?}", result),
     }
@@ -1055,7 +1055,7 @@ fn test_define_type() {
     let mut ast = parser.parse(src).unwrap();
     assert!(ast.prepare(&mut symbols).is_ok());
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(25)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(25)));
 
     // Test custom type in function - also needs to be in a block
     let src2 = "{type Name = Str; function greet(n: Name): Name { n + '!' }; greet(n: 'Hi')}";
@@ -1063,7 +1063,7 @@ fn test_define_type() {
     let mut symbols2 = SymbolTable::new();
     assert!(ast2.prepare(&mut symbols2).is_ok());
     let result2 = ast2.interpret(&mut symbols2, 0).unwrap();
-    assert_eq!(result2, Expr::Literal(LiteralData::Str("'Hi!'".into())));
+    assert_eq!(result2, Expr::literal(LiteralData::Str("'Hi!'".into())));
 }
 
 #[test]
@@ -1076,13 +1076,13 @@ fn test_lt_file_define_type() {
 #[test]
 fn test_lt_file_struct_definition() {
     let result = run_lift_file("tests/test_struct_definition.lt").unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(42)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(42)));
 }
 
 #[test]
 fn test_lt_file_struct_field_access() {
     let result = run_lift_file("tests/test_struct_field_access.lt").unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(42)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(42)));
 }
 
 #[test]
@@ -1096,14 +1096,14 @@ fn test_lt_file_struct_methods() {
 fn test_lt_file_field_mutation() {
     let result = run_lift_file("tests/test_field_mutation.lt").unwrap();
     // The test file tests field mutation and returns 42
-    assert_eq!(result, Expr::Literal(LiteralData::Int(42)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(42)));
 }
 
 #[test]
 fn test_lt_file_struct_comparison() {
     let result = run_lift_file("tests/test_struct_comparison.lt").unwrap();
     // The test file tests struct comparison and returns 42
-    assert_eq!(result, Expr::Literal(LiteralData::Int(42)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(42)));
 }
 
 #[test]
@@ -1326,13 +1326,13 @@ fn test_list_indexing() {
     let mut ast = parser.parse("[10, 20, 30][0]").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(10)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(10)));
 
     // Test indexing with expression
     let mut ast = parser.parse("[10, 20, 30][1 + 1]").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(30)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(30)));
 
     // Test indexing with variable
     let program = grammar::ProgramParser::new();
@@ -1341,19 +1341,19 @@ fn test_list_indexing() {
         .unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(200)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(200)));
 
     // Test string list indexing
     let mut ast = parser.parse("['hello', 'world', 'lift'][1]").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Str("'world'".into())));
+    assert_eq!(result, Expr::literal(LiteralData::Str("'world'".into())));
 
     // Test nested list indexing
     let mut ast = parser.parse("[[1, 2], [3, 4]][0][1]").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(2)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(2)));
 }
 
 #[test]
@@ -1427,19 +1427,19 @@ fn test_map_indexing() {
         .unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Str("'two'".into())));
+    assert_eq!(result, Expr::literal(LiteralData::Str("'two'".into())));
 
     // Test map indexing with string keys
     let mut ast = parser.parse("#{'a': 10, 'b': 20, 'c': 30}['b']").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(20)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(20)));
 
     // Test map indexing with boolean keys
     let mut ast = parser.parse("#{true: 'yes', false: 'no'}[false]").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Str("'no'".into())));
+    assert_eq!(result, Expr::literal(LiteralData::Str("'no'".into())));
 
     // Test map indexing with variable
     let program = grammar::ProgramParser::new();
@@ -1448,7 +1448,7 @@ fn test_map_indexing() {
         .unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(100)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(100)));
 
     // Test nested map indexing
     let mut ast = parser
@@ -1456,7 +1456,7 @@ fn test_map_indexing() {
         .unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(42)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(42)));
 }
 
 #[test]
@@ -1513,7 +1513,7 @@ fn test_map_indexing_runtime_errors() {
     let mut ast = program.parse("let k: Flt = 1.5; #{'a': 1}['a']").unwrap(); // This should pass type check since we're using 'a' not k
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(1)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(1)));
 }
 
 #[test]
@@ -1571,7 +1571,7 @@ fn test_indexing_from_inner_scopes() {
         .unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(20)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(20)));
 
     // Test map indexing from nested blocks
     let mut symbols2 = SymbolTable::new();
@@ -1589,7 +1589,7 @@ fn test_indexing_from_inner_scopes() {
         .unwrap();
     ast.prepare(&mut symbols2).unwrap();
     let result = ast.interpret(&mut symbols2, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(200)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(200)));
 
     // Test accessing outer scope from deeply nested blocks
     let mut symbols3 = SymbolTable::new();
@@ -1610,7 +1610,7 @@ fn test_indexing_from_inner_scopes() {
         .unwrap();
     ast.prepare(&mut symbols3).unwrap();
     let result = ast.interpret(&mut symbols3, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(4)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(4)));
 
     // Test mixed list and map access across scopes
     let mut symbols4 = SymbolTable::new();
@@ -1630,7 +1630,7 @@ fn test_indexing_from_inner_scopes() {
         .unwrap();
     ast.prepare(&mut symbols4).unwrap();
     let result = ast.interpret(&mut symbols4, 0).unwrap();
-    assert_eq!(result, Expr::Literal(LiteralData::Int(130)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(130)));
 }
 
 #[test]
@@ -1666,21 +1666,21 @@ fn test_lt_file_type_resolution() {
 fn test_lt_file_comments() {
     let result = run_lift_file("tests/test_comments.lt").unwrap();
     // The test file tests various comment scenarios and returns 52 (sum of x and y)
-    assert_eq!(result, Expr::Literal(LiteralData::Int(52)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(52)));
 }
 
 #[test]
 fn test_lt_file_negative_numbers() {
     let result = run_lift_file("tests/test_negative_numbers.lt").unwrap();
     // The test file tests negative numbers and returns -64 (sum of x, sum, product, quotient)
-    assert_eq!(result, Expr::Literal(LiteralData::Int(-64)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(-64)));
 }
 
 #[test]
 fn test_lt_file_not_operator() {
     let result = run_lift_file("tests/test_not_operator.lt").unwrap();
     // The test file tests the not operator and returns 42
-    assert_eq!(result, Expr::Literal(LiteralData::Int(42)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(42)));
 }
 
 #[test]
@@ -1737,5 +1737,5 @@ fn test_if_expression_type_inference() {
 fn test_lt_file_if_type_inference() {
     let result = run_lift_file("tests/test_if_type_inference.lt").unwrap();
     // The test file tests if expression type inference and returns 42
-    assert_eq!(result, Expr::Literal(LiteralData::Int(42)));
+    assert_eq!(result, Expr::literal(LiteralData::Int(42)));
 }

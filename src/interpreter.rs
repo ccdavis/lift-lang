@@ -6,6 +6,7 @@ use crate::syntax::Function;
 use crate::syntax::KeywordArg;
 use crate::syntax::LiteralData;
 use crate::syntax::Operator;
+use crate::syntax::Span;
 use std::collections::HashMap;
 use std::error;
 use std::error::Error;
@@ -88,16 +89,18 @@ impl Expr {
     // Receives a "prepared" parse tree and symbol table.
     pub fn interpret(&self, symbols: &mut SymbolTable, current_scope: usize) -> InterpreterResult {
         match self {
-            Expr::Output { data } => interpret_output(symbols, data, current_scope),
-            Expr::Literal(_) => Ok(self.clone()),
+            Expr::Output { data, .. } => interpret_output(symbols, data, current_scope),
+            Expr::Literal { .. } => Ok(self.clone()),
             Expr::RuntimeData(_) => Ok(self.clone()),
             Expr::Program {
                 ref body,
                 ref environment,
+                ..
             } => interpret_program(symbols, body, *environment),
             Expr::Block {
                 ref body,
                 ref environment,
+                ..
             } => interpret_block(symbols, body, *environment),
             Expr::Let {
                 ref var_name,
@@ -111,6 +114,7 @@ impl Expr {
                 ref left,
                 op,
                 ref right,
+                ..
             } => interpret_binary(symbols, left, op, right, current_scope),
             Expr::Variable {
                 ref name,
@@ -121,10 +125,11 @@ impl Expr {
                 ref cond,
                 ref then,
                 ref final_else,
+                ..
             } => interpret_if(symbols, cond, then, final_else, current_scope),
-            Expr::While { ref cond, ref body } => {
-                interpret_while(symbols, current_scope, cond, body)
-            }
+            Expr::While {
+                ref cond, ref body, ..
+            } => interpret_while(symbols, current_scope, cond, body),
             Expr::Call {
                 ref fn_name,
                 ref index,
@@ -181,6 +186,7 @@ impl Expr {
                     let mut all_args = vec![KeywordArg {
                         name: "self".to_string(),
                         value: receiver_value,
+                        span: Span::NONE,
                     }];
                     all_args.extend_from_slice(args);
 
@@ -199,6 +205,7 @@ impl Expr {
             Expr::ListLiteral {
                 ref data_type,
                 ref data,
+                ..
             } => {
                 // Evaluate each element in the list and convert to runtime representation
                 let mut evaluated_elements = Vec::new();
@@ -214,6 +221,7 @@ impl Expr {
                 ref key_type,
                 ref value_type,
                 ref data,
+                ..
             } => {
                 // Evaluate each value in the map and convert to runtime representation
                 let mut evaluated_map = HashMap::new();
@@ -230,6 +238,7 @@ impl Expr {
             Expr::StructLiteral {
                 ref type_name,
                 ref fields,
+                ..
             } => {
                 // Evaluate each field value and convert to runtime representation
                 let mut evaluated_fields = HashMap::new();
@@ -245,7 +254,9 @@ impl Expr {
             Expr::RuntimeList { .. } => Ok(self.clone()), // Already in runtime form
             Expr::RuntimeMap { .. } => Ok(self.clone()),  // Already in runtime form
             Expr::RuntimeStruct { .. } => Ok(self.clone()), // Already in runtime form
-            Expr::FieldAccess { expr, field_name } => {
+            Expr::FieldAccess {
+                expr, field_name, ..
+            } => {
                 // 1. Evaluate the expression to get the struct
                 let struct_value = expr.interpret(symbols, current_scope)?;
 
@@ -267,7 +278,7 @@ impl Expr {
                     ))),
                 }
             }
-            Expr::Range(..) => Ok(self.clone()), // Range is a value type
+            Expr::Range { .. } => Ok(self.clone()), // Range is a value type
             Expr::Index { expr, index, .. } => {
                 let evaluated_expr = expr.interpret(symbols, current_scope)?;
                 let evaluated_index = index.interpret(symbols, current_scope)?;
@@ -277,7 +288,10 @@ impl Expr {
                     Expr::RuntimeList { data, .. } => {
                         // For lists, index must be an integer
                         let index_value = match &evaluated_index {
-                            Expr::Literal(LiteralData::Int(i))
+                            Expr::Literal {
+                                value: LiteralData::Int(i),
+                                ..
+                            }
                             | Expr::RuntimeData(LiteralData::Int(i)) => *i,
                             _ => {
                                 return Err(Box::new(RuntimeError::new(
@@ -304,18 +318,20 @@ impl Expr {
                     Expr::RuntimeMap { data, .. } => {
                         // For maps, convert the index to a KeyData
                         let key = match &evaluated_index {
-                            Expr::Literal(lit) | Expr::RuntimeData(lit) => match lit {
-                                LiteralData::Int(i) => crate::syntax::KeyData::Int(*i),
-                                LiteralData::Str(s) => crate::syntax::KeyData::Str(s.clone()),
-                                LiteralData::Bool(b) => crate::syntax::KeyData::Bool(*b),
-                                LiteralData::Flt(_) => {
-                                    return Err(Box::new(RuntimeError::new(
-                                        "Map keys cannot be of type Float",
-                                        None,
-                                        None,
-                                    )))
+                            Expr::Literal { value: lit, .. } | Expr::RuntimeData(lit) => {
+                                match lit {
+                                    LiteralData::Int(i) => crate::syntax::KeyData::Int(*i),
+                                    LiteralData::Str(s) => crate::syntax::KeyData::Str(s.clone()),
+                                    LiteralData::Bool(b) => crate::syntax::KeyData::Bool(*b),
+                                    LiteralData::Flt(_) => {
+                                        return Err(Box::new(RuntimeError::new(
+                                            "Map keys cannot be of type Float",
+                                            None,
+                                            None,
+                                        )))
+                                    }
                                 }
-                            },
+                            }
                             _ => {
                                 return Err(Box::new(RuntimeError::new(
                                     "Map key must be a literal value",
@@ -342,11 +358,14 @@ impl Expr {
                     ))),
                 }
             }
-            Expr::UnaryExpr { op, expr } => match op {
+            Expr::UnaryExpr { op, expr, .. } => match op {
                 Operator::Not => {
                     let evaluated = expr.interpret(symbols, current_scope)?;
                     match evaluated {
-                        Expr::Literal(LiteralData::Bool(b))
+                        Expr::Literal {
+                            value: LiteralData::Bool(b),
+                            ..
+                        }
                         | Expr::RuntimeData(LiteralData::Bool(b)) => {
                             Ok(Expr::RuntimeData(LiteralData::Bool(!b)))
                         }
@@ -368,19 +387,23 @@ impl Expr {
                     )));
                 }
             },
-            Expr::Len { expr } => {
+            Expr::Len { expr, .. } => {
                 let evaluated = expr.interpret(symbols, current_scope)?;
                 match evaluated {
                     Expr::RuntimeList { data, .. } => {
-                        Ok(Expr::Literal(LiteralData::Int(data.len() as i64)))
+                        Ok(Expr::literal(LiteralData::Int(data.len() as i64)))
                     }
                     Expr::RuntimeMap { data, .. } => {
-                        Ok(Expr::Literal(LiteralData::Int(data.len() as i64)))
+                        Ok(Expr::literal(LiteralData::Int(data.len() as i64)))
                     }
-                    Expr::Literal(LiteralData::Str(s)) | Expr::RuntimeData(LiteralData::Str(s)) => {
+                    Expr::Literal {
+                        value: LiteralData::Str(s),
+                        ..
+                    }
+                    | Expr::RuntimeData(LiteralData::Str(s)) => {
                         // String length without quotes
                         let len = s.trim_matches('\'').len() as i64;
-                        Ok(Expr::Literal(LiteralData::Int(len)))
+                        Ok(Expr::literal(LiteralData::Int(len)))
                     }
                     _ => Err(Box::new(RuntimeError::new(
                         &format!("len() requires a string, list, or map, got {:?}", evaluated),
@@ -407,6 +430,7 @@ impl Expr {
                 field_name,
                 value,
                 index,
+                ..
             } => {
                 // 1. Evaluate the value expression
                 let new_value = value.interpret(symbols, current_scope)?;
@@ -550,6 +574,7 @@ fn interpret_call(
         if let Expr::Lambda {
             value: ref func,
             environment,
+            ..
         } = lm
         {
             if args.len() != func.params.len() {
@@ -598,6 +623,7 @@ fn interpret_call(
                 Expr::Lambda {
                     value: func,
                     environment,
+                    ..
                 } => {
                     // Check if this is a built-in method
                     if let Some(ref builtin) = func.builtin {
@@ -685,7 +711,9 @@ fn interpret_call(
                 ))),
             }
         }
-        Expr::Lambda { value, environment } => {
+        Expr::Lambda {
+            value, environment, ..
+        } => {
             // Check if this is a built-in method
             if let Some(ref builtin) = value.builtin {
                 if args.len() != value.params.len() {
@@ -789,7 +817,7 @@ fn interpret_var(
     let stored_value = symbols.borrow_runtime_value(*index);
 
     match stored_value {
-        Expr::RuntimeData(d) => Ok(Expr::Literal(d.clone())),
+        Expr::RuntimeData(d) => Ok(Expr::literal(d.clone())),
         _ => Ok(stored_value.clone()),
     }
 }
@@ -801,7 +829,11 @@ fn interprets_as_true(
     cond: &Expr,
 ) -> Result<bool, Box<dyn Error>> {
     match cond.interpret(symbols, current_scope)? {
-        Expr::Literal(LiteralData::Bool(b)) | Expr::RuntimeData(LiteralData::Bool(b)) => Ok(b),
+        Expr::Literal {
+            value: LiteralData::Bool(b),
+            ..
+        }
+        | Expr::RuntimeData(LiteralData::Bool(b)) => Ok(b),
         other => Err(Box::new(RuntimeError::new(
             &format!("Can't use expression '{other:?}' as boolean"),
             None,
@@ -925,7 +957,7 @@ impl LiteralData {
                 return Err(RuntimeError::new(&msg, None, None).into());
             }
         };
-        Ok(Expr::Literal(result))
+        Ok(Expr::literal(result))
     }
 }
 
@@ -942,8 +974,21 @@ fn interpret_binary(
         let right_val = right.interpret(symbols, current_scope)?;
 
         match (left_val, right_val) {
-            (Expr::Literal(LiteralData::Int(start)), Expr::Literal(LiteralData::Int(end))) => {
-                return Ok(Expr::Range(LiteralData::Int(start), LiteralData::Int(end)));
+            (
+                Expr::Literal {
+                    value: LiteralData::Int(start),
+                    ..
+                },
+                Expr::Literal {
+                    value: LiteralData::Int(end),
+                    ..
+                },
+            ) => {
+                return Ok(Expr::Range {
+                    start: LiteralData::Int(start),
+                    end: LiteralData::Int(end),
+                    span: Span::NONE,
+                });
             }
             _ => {
                 return Err(RuntimeError::new(
@@ -971,9 +1016,9 @@ fn interpret_binary(
 
             match (l_val, r_val) {
                 (Expr::RuntimeData(l_data), Expr::RuntimeData(r_data))
-                | (Expr::Literal(l_data), Expr::RuntimeData(r_data))
-                | (Expr::RuntimeData(l_data), Expr::Literal(r_data))
-                | (Expr::Literal(l_data), Expr::Literal(r_data)) => {
+                | (Expr::Literal { value: l_data, .. }, Expr::RuntimeData(r_data))
+                | (Expr::RuntimeData(l_data), Expr::Literal { value: r_data, .. })
+                | (Expr::Literal { value: l_data, .. }, Expr::Literal { value: r_data, .. }) => {
                     result = l_data.apply_binary_operator(r_data, op);
                 }
                 // Handle list concatenation for Variable × Variable
@@ -1037,38 +1082,54 @@ fn interpret_binary(
                 }
             }
         }
-        (Expr::Literal(l_value), Expr::Literal(r_value)) => {
+        (Expr::Literal { value: l_value, .. }, Expr::Literal { value: r_value, .. }) => {
             result = l_value.apply_binary_operator(r_value, op)
         }
-        (_, Expr::Literal(r_value)) => match left.interpret(symbols, current_scope)? {
-            Expr::Literal(ref l_value) | Expr::RuntimeData(ref l_value) => {
-                result = l_value.apply_binary_operator(r_value, op);
-            }
-            _ => {
-                let msg = format!(
+        (_, Expr::Literal { value: r_value, .. }) => {
+            match left.interpret(symbols, current_scope)? {
+                Expr::Literal {
+                    value: ref l_value, ..
+                }
+                | Expr::RuntimeData(ref l_value) => {
+                    result = l_value.apply_binary_operator(r_value, op);
+                }
+                _ => {
+                    let msg = format!(
                         "Result of {left:?} isn't a simple primary expression. Cannot apply {op:?} to it."
                     );
-                error = Some(RuntimeError::new(&msg, None, None));
+                    error = Some(RuntimeError::new(&msg, None, None));
+                }
             }
-        },
-        (Expr::Literal(l_value), _) => match right.interpret(symbols, current_scope)? {
-            Expr::Literal(ref r_value) | Expr::RuntimeData(ref r_value) => {
-                result = l_value.apply_binary_operator(r_value, op);
-            }
-            _ => {
-                let msg = format!(
+        }
+        (Expr::Literal { value: l_value, .. }, _) => {
+            match right.interpret(symbols, current_scope)? {
+                Expr::Literal {
+                    value: ref r_value, ..
+                }
+                | Expr::RuntimeData(ref r_value) => {
+                    result = l_value.apply_binary_operator(r_value, op);
+                }
+                _ => {
+                    let msg = format!(
                         "Result of {right:?} isn't a simple primary expression. Cannot apply {op:?} to it."
                     );
-                error = Some(RuntimeError::new(&msg, None, None));
+                    error = Some(RuntimeError::new(&msg, None, None));
+                }
             }
-        },
+        }
         (_, _) => {
             let l_value = left.interpret(symbols, current_scope)?;
             let r_value = right.interpret(symbols, current_scope)?;
             match (&l_value, &r_value) {
                 (
-                    Expr::Literal(ref l_data) | Expr::RuntimeData(ref l_data),
-                    Expr::Literal(ref r_data) | Expr::RuntimeData(ref r_data),
+                    Expr::Literal {
+                        value: ref l_data, ..
+                    }
+                    | Expr::RuntimeData(ref l_data),
+                    Expr::Literal {
+                        value: ref r_data, ..
+                    }
+                    | Expr::RuntimeData(ref r_data),
                 ) => {
                     result = l_data.apply_binary_operator(r_data, op);
                 }
@@ -1160,9 +1221,10 @@ fn interpret_binary(
 fn compare_exprs_for_equality(expr1: &Expr, expr2: &Expr) -> bool {
     match (expr1, expr2) {
         // Compare literals
-        (Expr::Literal(l1) | Expr::RuntimeData(l1), Expr::Literal(l2) | Expr::RuntimeData(l2)) => {
-            l1 == l2
-        }
+        (
+            Expr::Literal { value: l1, .. } | Expr::RuntimeData(l1),
+            Expr::Literal { value: l2, .. } | Expr::RuntimeData(l2),
+        ) => l1 == l2,
 
         // Compare structs recursively
         (
@@ -1202,7 +1264,18 @@ fn compare_exprs_for_equality(expr1: &Expr, expr2: &Expr) -> bool {
         }
 
         // Compare ranges
-        (Expr::Range(start1, end1), Expr::Range(start2, end2)) => start1 == start2 && end1 == end2,
+        (
+            Expr::Range {
+                start: start1,
+                end: end1,
+                ..
+            },
+            Expr::Range {
+                start: start2,
+                end: end2,
+                ..
+            },
+        ) => start1 == start2 && end1 == end2,
 
         // Different types are not equal
         _ => false,

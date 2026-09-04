@@ -22,13 +22,14 @@ pub fn add_symbols(
         Expr::Program {
             ref mut body,
             ref mut environment,
+            ..
         } => {
             // Programs use the current scope (usually 0)
             *environment = _current_scope_id;
 
-            // Errors raised without a location of their own (e.g. a duplicate
-            // definition from the symbol table) are placed at the statement
-            // that triggered them.
+            // Errors raised without a location (by the symbol table or type
+            // resolver, which have no node) are placed at the statement that
+            // triggered them. Everything raised here uses its node's span.
 
             // First pass: process all type definitions
             for e in body.iter_mut() {
@@ -54,7 +55,7 @@ pub fn add_symbols(
         } => {
             let _symbol_id = symbols.add_type(type_name, definition, _current_scope_id)?;
         }
-        Expr::Output { ref mut data } => {
+        Expr::Output { ref mut data, .. } => {
             for e in data {
                 add_symbols(e, symbols, _current_scope_id)?;
             }
@@ -62,6 +63,7 @@ pub fn add_symbols(
         Expr::Block {
             ref mut body,
             ref mut environment,
+            ..
         } => {
             let new_scope_id = symbols.create_scope(Some(_current_scope_id));
             *environment = new_scope_id;
@@ -74,6 +76,7 @@ pub fn add_symbols(
             ref mut left,
             op: _,
             ref mut right,
+            ..
         } => {
             add_symbols(left, symbols, _current_scope_id)?;
             add_symbols(right, symbols, _current_scope_id)?;
@@ -82,6 +85,7 @@ pub fn add_symbols(
             ref mut cond,
             ref mut then,
             ref mut final_else,
+            ..
         } => {
             add_symbols(cond, symbols, _current_scope_id)?;
             add_symbols(then, symbols, _current_scope_id)?;
@@ -90,6 +94,7 @@ pub fn add_symbols(
         Expr::While {
             ref mut cond,
             ref mut body,
+            ..
         } => {
             add_symbols(cond, symbols, _current_scope_id)?;
             add_symbols(body, symbols, _current_scope_id)?;
@@ -116,6 +121,7 @@ pub fn add_symbols(
                 *e = Expr::StructLiteral {
                     type_name: fn_name.clone(),
                     fields: field_pairs,
+                    span,
                 };
                 return Ok(());
             }
@@ -347,13 +353,16 @@ pub fn add_symbols(
         Expr::Lambda {
             ref mut value,
             ref mut environment,
+            span,
         } => {
+            let span = *span;
             // The function has its own scope as well which we should create
             let new_scope_id = symbols.create_scope(Some(_current_scope_id));
             *environment = new_scope_id;
 
             // Resolve function return type
-            value.return_type = resolve_type(&value.return_type, symbols, _current_scope_id)?;
+            value.return_type = resolve_type(&value.return_type, symbols, _current_scope_id)
+                .map_err(|e| e.or_span(span))?;
 
             // For methods, auto-inject 'self' parameter at the beginning
             if let Some(ref receiver_type_name) = value.receiver_type {
@@ -365,13 +374,13 @@ pub fn add_symbols(
                     "List" => {
                         return Err(CompileError::typecheck(
                             "Method on generic List requires type parameter",
-                            (0, 0),
+                            span,
                         ))
                     }
                     "Map" => {
                         return Err(CompileError::typecheck(
                             "Method on generic Map requires type parameter",
-                            (0, 0),
+                            span,
                         ))
                     }
                     custom => DataType::TypeRef(custom.to_string()),
@@ -413,7 +422,8 @@ pub fn add_symbols(
                 // Validate that TypeRef exists (but don't resolve it - keep the alias)
                 // This preserves the association between methods and type aliases
                 if matches!(&p.data_type, DataType::TypeRef(_)) {
-                    resolve_type(&p.data_type, symbols, _current_scope_id)?;
+                    resolve_type(&p.data_type, symbols, _current_scope_id)
+                        .map_err(|e| e.or_span(p.span))?;
                     // Note: We validate but don't store the resolved type
                 }
 
@@ -507,11 +517,14 @@ pub fn add_symbols(
             let new_symbol_id = symbols.add_symbol(var_name, typed_value, _current_scope_id)?;
             *index = (_current_scope_id, new_symbol_id);
         }
-        Expr::Return(ref mut e) => add_symbols(e, symbols, _current_scope_id)?,
+        Expr::Return {
+            expr: ref mut e, ..
+        } => add_symbols(e, symbols, _current_scope_id)?,
 
         Expr::ListLiteral {
             ref mut data,
             data_type: _,
+            ..
         } => {
             // Add symbols for each element in the list
             for elem in data.iter_mut() {
@@ -524,6 +537,7 @@ pub fn add_symbols(
             ref mut data,
             key_type: _,
             value_type: _,
+            ..
         } => {
             // Add symbols for each value in the map
             for (_, value) in data.iter_mut() {
@@ -531,7 +545,7 @@ pub fn add_symbols(
             }
             // Note: key_type and value_type are handled in typecheck, not here
         }
-        Expr::Range(..) => {
+        Expr::Range { .. } => {
             // Range literals don't need symbol processing
         }
         Expr::Index {
@@ -547,7 +561,7 @@ pub fn add_symbols(
             // Process the inner expression to handle any variables
             add_symbols(expr, symbols, _current_scope_id)?;
         }
-        Expr::Len { ref mut expr } => {
+        Expr::Len { ref mut expr, .. } => {
             // Process the inner expression to handle any variables
             add_symbols(expr, symbols, _current_scope_id)?;
         }
@@ -579,6 +593,7 @@ pub fn add_symbols(
             field_name: _,
             ref mut value,
             ref mut index,
+            span,
         } => {
             // Process both the expression (which should be a variable) and the value
             add_symbols(expr, symbols, _current_scope_id)?;
@@ -596,7 +611,7 @@ pub fn add_symbols(
             } else {
                 return Err(CompileError::typecheck(
                     "Field assignment target must be a variable",
-                    (0, 0),
+                    *span,
                 ));
             }
         }

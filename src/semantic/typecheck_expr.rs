@@ -34,6 +34,7 @@ pub(crate) fn binary_expr(
     left: &Expr,
     op: &Operator,
     right: &Expr,
+    span: Span,
     symbols: &SymbolTable,
     scope: usize,
 ) -> Result<DataType, CompileError> {
@@ -59,7 +60,7 @@ pub(crate) fn binary_expr(
                 if matches!(left_type, DataType::Unsolved) || matches!(right_type, DataType::Unsolved) {
                     return Err(CompileError::typecheck(
                         "Cannot perform arithmetic on expressions with unknown types",
-                        (0, 0),
+                        span,
                     ));
                 }
 
@@ -70,7 +71,7 @@ pub(crate) fn binary_expr(
                     (DataType::Str, DataType::Str) if matches!(op, Operator::Add) => Ok(DataType::Str),
                     _ => Err(CompileError::typecheck(
                         &format!("Type mismatch in binary operation {op:?}: {left_type:?} and {right_type:?}"),
-                        (0, 0),
+                        span,
                     )),
                 }
             }
@@ -79,7 +80,7 @@ pub(crate) fn binary_expr(
                 if matches!(left_type, DataType::Unsolved) || matches!(right_type, DataType::Unsolved) {
                     return Err(CompileError::typecheck(
                         "Cannot compare expressions with unknown types",
-                        (0, 0),
+                        span,
                     ));
                 }
 
@@ -88,7 +89,7 @@ pub(crate) fn binary_expr(
                     (DataType::Int, DataType::Flt) | (DataType::Flt, DataType::Int) => Ok(DataType::Bool),
                     _ => Err(CompileError::typecheck(
                         &format!("Cannot compare {left_type:?} and {right_type:?}"),
-                        (0, 0),
+                        span,
                     )),
                 }
             }
@@ -99,7 +100,7 @@ pub(crate) fn binary_expr(
                 } else {
                     Err(CompileError::typecheck(
                         &format!("Cannot compare {left_type:?} and {right_type:?} for equality"),
-                        (0, 0),
+                        span,
                     ))
                 }
             }
@@ -109,7 +110,7 @@ pub(crate) fn binary_expr(
                     (DataType::Bool, DataType::Bool) => Ok(DataType::Bool),
                     _ => Err(CompileError::typecheck(
                         &format!("Logical operators require boolean operands, got {left_type:?} and {right_type:?}"),
-                        (0, 0),
+                        span,
                     )),
                 }
             }
@@ -119,7 +120,7 @@ pub(crate) fn binary_expr(
                 if !matches!(&left_type, DataType::Int) || !matches!(&right_type, DataType::Int) {
                     return Err(CompileError::typecheck(
                         &format!("Range operator '..' requires integer operands: {left_type:?} .. {right_type:?}"),
-                        (0, 0),
+                        span,
                     ));
                 }
                 // Return a Range type containing the range expression
@@ -127,6 +128,7 @@ pub(crate) fn binary_expr(
                     left: Box::new(left.clone()),
                     op: Operator::Range,
                     right: Box::new(right.clone()),
+                    span,
                 })))
             }
         }
@@ -136,6 +138,7 @@ pub(crate) fn binary_expr(
 pub(crate) fn unary_expr(
     op: &Operator,
     expr: &Expr,
+    span: Span,
     symbols: &SymbolTable,
     scope: usize,
 ) -> Result<DataType, CompileError> {
@@ -145,12 +148,12 @@ pub(crate) fn unary_expr(
             DataType::Bool => Ok(DataType::Bool),
             _ => Err(CompileError::typecheck(
                 &format!("Not operator requires boolean operand, got {expr_type:?}"),
-                (0, 0),
+                span,
             )),
         },
         _ => Err(CompileError::typecheck(
             &format!("Invalid unary operator: {op:?}"),
-            (0, 0),
+            span,
         )),
     }
 }
@@ -160,7 +163,7 @@ pub(crate) fn unary_expr(
 pub(crate) fn variable(
     name: &str,
     index: &(usize, usize),
-    span: &Span,
+    span: Span,
     symbols: &SymbolTable,
 ) -> Result<DataType, CompileError> {
     // Variables must have been defined before use
@@ -170,14 +173,14 @@ pub(crate) fn variable(
                 &format!(
                     "Cannot determine type of variable: {name}. Consider adding a type annotation."
                 ),
-                *span,
+                span,
             )),
             _ => Ok(var_type),
         }
     } else {
         Err(CompileError::name(
             &format!("Undefined variable: {name}"),
-            *span,
+            span,
         ))
     }
 }
@@ -188,7 +191,7 @@ pub(crate) fn let_expr(
     var_name: &str,
     value: &Expr,
     data_type: &DataType,
-    span: &Span,
+    span: Span,
     symbols: &SymbolTable,
     scope: usize,
 ) -> Result<DataType, CompileError> {
@@ -208,12 +211,13 @@ pub(crate) fn let_expr(
                 return Ok(resolved_type);
             }
             _ => {
-                // For non-empty values, check type compatibility
-                let value_type = typecheck(value, symbols, scope).map_err(|e| e.or_span(*span))?;
+                // For non-empty values, check type compatibility; a mismatch
+                // is reported at the value.
+                let value_type = typecheck(value, symbols, scope)?;
                 if !types_compatible_with_resolution(&resolved_type, &value_type, symbols, scope)? {
                     return Err(CompileError::typecheck(
                             &format!("Type annotation mismatch for {var_name}: expected {:?}, got {value_type:?}", resolved_type),
-                            *span,
+                            value.span(),
                         ));
                 }
             }
@@ -224,7 +228,7 @@ pub(crate) fn let_expr(
         // First try to infer using determine_type_with_symbols which handles special cases
         if let Some(_inferred_type) = determine_type_with_symbols(value, symbols, scope) {
             // Then verify with full typecheck
-            let value_type = typecheck(value, symbols, scope).map_err(|e| e.or_span(*span))?;
+            let value_type = typecheck(value, symbols, scope)?;
             if !matches!(value_type, DataType::Unsolved) {
                 Ok(value_type)
             } else {
@@ -232,7 +236,7 @@ pub(crate) fn let_expr(
                     &format!(
                         "Cannot infer type for '{var_name}'. Please provide a type annotation."
                     ),
-                    *span,
+                    span,
                 ))
             }
         } else {
@@ -240,7 +244,7 @@ pub(crate) fn let_expr(
             // This handles cases like if without else
             Err(CompileError::typecheck(
                 &format!("Cannot infer type for '{var_name}'. Please provide a type annotation."),
-                *span,
+                span,
             ))
         }
     }
@@ -252,7 +256,7 @@ pub(crate) fn assign(
     name: &str,
     value: &Expr,
     index: &(usize, usize),
-    span: &Span,
+    span: Span,
     symbols: &SymbolTable,
     scope: usize,
 ) -> Result<DataType, CompileError> {
@@ -260,24 +264,25 @@ pub(crate) fn assign(
     if !symbols.is_mutable(index) {
         return Err(CompileError::typecheck(
                 &format!("Cannot assign to immutable variable '{}'. Use 'let var' to declare mutable variables.", name),
-                *span,
+                span,
             ));
     }
 
-    let value_type = typecheck(value, symbols, scope).map_err(|e| e.or_span(*span))?;
+    // A type mismatch is reported at the value being assigned.
+    let value_type = typecheck(value, symbols, scope)?;
     if let Some(var_type) = symbols.get_symbol_type(index) {
         if types_compatible(&var_type, &value_type) {
             Ok(value_type)
         } else {
             Err(CompileError::typecheck(
                 &format!("Cannot assign {value_type:?} to variable {name} of type {var_type:?}"),
-                *span,
+                value.span(),
             ))
         }
     } else {
         Err(CompileError::name(
             &format!("Undefined variable: {name}"),
-            *span,
+            span,
         ))
     }
 }
@@ -318,7 +323,7 @@ pub(crate) fn len(
                 "len() requires Str, List, or Map argument, found {:?}",
                 resolved_type
             ),
-            (0, 0),
+            expr.span(),
         )),
     }
 }
@@ -341,7 +346,7 @@ pub(crate) fn index(
             if index_type != DataType::Int {
                 return Err(CompileError::typecheck(
                     &format!("List index must be of type Int, found {:?}", index_type),
-                    (0, 0),
+                    index.span(),
                 ));
             }
             Ok(*element_type)
@@ -357,7 +362,7 @@ pub(crate) fn index(
                         "Map key must be of type {:?}, found {:?}",
                         key_type, index_type
                     ),
-                    (0, 0),
+                    index.span(),
                 ));
             }
             // Maps can only have Int, Str, or Bool keys (not Float)
@@ -365,11 +370,11 @@ pub(crate) fn index(
                 DataType::Int | DataType::Str | DataType::Bool => Ok(*value_type),
                 DataType::Flt => Err(CompileError::typecheck(
                     "Map keys cannot be of type Flt",
-                    (0, 0),
+                    index.span(),
                 )),
                 _ => Err(CompileError::typecheck(
                     &format!("Invalid map key type: {:?}", index_type),
-                    (0, 0),
+                    index.span(),
                 )),
             }
         }
@@ -378,7 +383,7 @@ pub(crate) fn index(
                 "Cannot index into type {:?}, only List and Map types can be indexed",
                 expr_type
             ),
-            (0, 0),
+            expr.span(),
         )),
     }
 }
