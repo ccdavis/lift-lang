@@ -1,132 +1,180 @@
-# Higher-Order Functions Implementation Plan
+# Higher-order functions
 
-## Goal
-Add support for passing functions as values, enabling higher-order functions like `map()`, `filter()`, `reduce()`.
+Functions are values in Lift. A value of type `Fn(T1, T2): R` can be bound
+with `let`, passed as an argument, returned from a function, stored in a
+collection, and called. Both backends support all of this, including
+closures that capture variables from the scope where they were created.
 
-## Design Decisions
+## Function types and lambdas
 
-### Lambda as Last Argument
-Higher-order functions should take the lambda as the **last** argument:
+```
+Fn(Int): Int           // one parameter
+Fn(Int, Int): Bool     // two parameters
+Fn(): Unit             // no parameters, no value
+```
+
+A lambda is written with the `Lambda` keyword and the same signature syntax
+as a named function:
+
 ```lift
-function map(list: List of Int, f: Fn(Int): Int): List of Int { ... }
+let square = Lambda(n: Int): Int { n * n };
+let greet: Fn(Str): Str = Lambda(name: Str): Str { 'hi ' + name };
+output(square(n: 5), greet(name: 'Lift'))
 ```
 
-This enables UFCS chaining:
+```
+25 'hi Lift'
+```
+
+A named function is a value too, and can be used wherever an `Fn` is
+expected:
+
 ```lift
-[1, 2, 3].map(f: Lambda (x: Int): Int { x * 2 })
-         .filter(f: Lambda (x: Int): Bool { x > 2 })
-         .map(f: Lambda (x: Int): Int { x + 1 })
+function inc(x: Int): Int { x + 1 };
+let f = inc;
+let g: Fn(Int): Int = inc;
+output(f(x: 1), g(x: 2))
 ```
 
-Future: Could add Ruby-style trailing block syntax.
-
-### Initial Scope: No Captures in Passed Lambdas
-For simplicity, lambdas passed as arguments initially won't support captures.
-This avoids needing closure objects (fn ptr + environment).
-
-## Implementation Phases
-
-### Phase 1: Grammar & Types
-- [x] Add `Fn(ParamTypes): ReturnType` syntax to grammar
-- [x] Add `DataType::Fn { params, return_type }` variant
-- [x] Parse function types in parameter declarations
-- [x] Update type display/debug formatting (uses Debug derive)
-
-### Phase 2: Type Checking
-- [x] Infer types for lambda expressions
-- [x] Check function type compatibility in calls
-- [x] Validate lambda parameter/return types match expected Fn type
-
-### Phase 3: Interpreter Support
-- [x] Store lambda values in variables
-- [x] Handle indirect function calls (calling a variable)
-- [x] Verified with user-defined HOFs (map_print, sum_with, count_if)
-- Note: Built-in map/filter returning new lists need list concatenation
-
-### Phase 4: Compiler Support (Pending)
-- [ ] Represent functions as values (function pointers)
-- [ ] Generate code for indirect calls using Cranelift
-- [ ] Compile user-defined HOFs and verify output matches interpreter
-
-### Phase 5: User-Definable HOFs (Complete for Interpreter)
-List concatenation added, HOFs now fully functional in interpreter.
-- [x] Add list concatenation support (`+` for lists)
-- [x] Add runtime `lift_list_push`, `lift_list_reserve`, `lift_list_concat`
-- [x] User-defined `map`, `filter`, `reduce`, `foreach` all work
-- [ ] Add as built-in methods for better ergonomics (optional)
-
-## Progress Log
-
-### Session 1: 2024-XX-XX
-- Created implementation plan
-- Status: Starting Phase 1
-
-### Session 2: 2025-12-23
-- **Phase 1 Complete**: Added `Fn(ParamTypes): ReturnType` syntax to grammar
-- Added `DataType::Fn { params, return_type }` variant
-- Added `DataType::Unit` for Unit return type in function signatures
-- **Phase 2 Complete**: Lambda expressions now return `DataType::Fn` type
-- Added type compatibility checking for Fn types
-- Updated type checker to allow calls to variables with Fn type
-- **Phase 3 Mostly Complete**: Implemented indirect function calls in interpreter
-- Lambdas are now first-class values (don't auto-execute on creation)
-- Added positional argument matching for indirect calls
-- Tested with `apply_twice` function - works correctly
-- Status: Phases 1-3 complete for interpreter, Phase 4 (compiler) pending
-
-### Session 2 (continued): 2025-12-23
-- Verified HOF support with comprehensive tests:
-  - `map_print`: applies function to each element and prints
-  - `sum_with`: reduces list using a binary function
-  - `count_if`: counts elements matching a predicate
-- All tests pass correctly
-- Note: Full map/filter need list concatenation which is not yet implemented
-- Status: Interpreter HOF support complete, compiler support and list concat pending
-
-### Session 3: 2025-12-23
-- **List Operations Added**:
-  - Added `lift_list_push()` for dynamic list building
-  - Added `lift_list_reserve()` for pre-allocation
-  - Added `lift_list_concat()` for list concatenation
-- **Type Checking**: Added list concatenation with `+` operator
-- **Interpreter**: List concatenation now works in all contexts
-- **Full HOF Test Passed**:
-  - `map_int`: `[1,2,3,4,5]` → `[2,4,6,8,10]`
-  - `filter_int`: `[1,2,3,4,5]` → `[2,4]` (even numbers)
-  - `reduce_int`: `1+2+3+4+5 = 15`
-  - `foreach_int`: side effects work
-- **Status**: Interpreter fully supports HOFs, compiler support pending
-
----
-
-## Technical Notes
-
-### Function Type Syntax Options
 ```
-Fn(Int): Int           // Single param
-Fn(Int, Int): Bool     // Multiple params
-Fn(): Unit             // No params
+2 3
 ```
 
-### DataType Addition
-```rust
-pub enum DataType {
-    // ... existing variants ...
-    Fn {
-        params: Vec<DataType>,
-        return_type: Box<DataType>,
-    },
-}
+(`output(f)` prints `<fn(Int): Int>` under the interpreter, but the JIT
+rejects it with "cannot output a value of type Fn(Int): Int"; see the known
+limitations in `CLAUDE.md`.)
+
+## Calling through a function value
+
+Function *types* carry no parameter names, so a call through an `Fn`-typed
+variable or parameter binds its arguments **by position**; the names written
+at the call site are still required by the syntax but are ignored:
+
+```lift
+function apply(f: Fn(Int): Int, v: Int): Int { f(value: v) };
+function apply_twice(f: Fn(Int): Int, v: Int): Int { f(x: f(x: v)) };
+
+output(apply(f: Lambda(n: Int): Int { n * 2 }, v: 5));
+output(apply_twice(f: Lambda(n: Int): Int { n + 10 }, v: 3))
 ```
 
-### Compiler Representation
-Without captures, a lambda is just a function pointer:
-- Compile lambda to a named function
-- Pass function pointer as i64
-- Indirect call: `call_indirect` or cast and call
+```
+10
+23
+```
 
-### Future: Captures
-If we later add captures to passed lambdas:
-- Need closure struct: { fn_ptr, captured_values... }
-- Pass closure pointer instead of fn pointer
-- More complex calling convention
+The argument count must match the type; a mismatch is a compile error
+(`function value 'f' of type Fn(Int): Int takes 1 argument, got 2; calls
+through a function value are positional`). A call target is always a plain
+name, so a function stored in a list must be bound to a name before it is
+called.
+
+## Captures and closures
+
+A lambda or nested function may use the immutable `let` bindings and the
+parameters of the scopes around it. Because those bindings can never change,
+capturing them by value and by reference is the same thing, which is what
+lets both backends implement captures the same way.
+
+```lift
+let k = 10;
+let add_k = Lambda(x: Int): Int { x + k };
+
+function make_adder(n: Int): Fn(Int): Int {
+    Lambda(x: Int): Int { x + n }
+};
+let add5 = make_adder(n: 5);
+
+function outer(a: Int): Int {
+    function inner(b: Int): Int { a + b };
+    inner(b: 1)
+};
+
+output(add_k(x: 1), add5(x: 1), outer(a: 41))
+```
+
+```
+11 6 42
+```
+
+Capturing a `let var` binding is a compile error — copy it into a `let`
+first:
+
+```lift
+let var n = 0;
+function f(): Int { n + 1 };
+output(f())
+```
+
+```
+Type check Error: line 2, col 21: cannot capture mutable variable 'n' in a closure; copy it into an immutable `let` first
+```
+
+## Writing higher-order functions
+
+User-defined combinators over lists work with the usual pattern of a
+`while` loop and an index. Lists are immutable and have no `push` or `+`,
+so combinators that *build* a list are not expressible yet; ones that fold,
+count, search or act for effect are:
+
+```lift
+function sum_with(xs: List of Int, f: Fn(Int): Int): Int {
+    let var i = 0;
+    let var total = 0;
+    while i < (len(xs)) {
+        total := total + f(x: xs[i]);
+        i := i + 1
+    };
+    total
+};
+
+function count_if(xs: List of Int, pred: Fn(Int): Bool): Int {
+    let var i = 0;
+    let var n = 0;
+    while i < (len(xs)) {
+        if pred(x: xs[i]) { n := n + 1 };
+        i := i + 1
+    };
+    n
+};
+
+function for_each(xs: List of Str, f: Fn(Str): Unit): Unit {
+    let var i = 0;
+    while i < (len(xs)) { f(s: xs[i]); i := i + 1 }
+};
+
+let nums = [1, 2, 3, 4, 5];
+output(sum_with(xs: nums, f: Lambda(x: Int): Int { x * x }));
+output(count_if(xs: nums, pred: Lambda(x: Int): Bool { x / 2 * 2 = x }));
+for_each(xs: ['a', 'b'], f: Lambda(s: Str): Unit { output(s.upper()) })
+```
+
+```
+55
+2
+'A'
+'B'
+```
+
+Note `(len(xs))`: `len` is a statement-level form and must be parenthesised
+to appear as an operand.
+
+## How the backends implement it
+
+- **Interpreter.** A function value is a `Closure`: the function plus the
+  frame it was created in. A call creates a frame chained to that captured
+  frame rather than to the caller's, so free variables are found by the same
+  slot lookup as any local.
+- **JIT.** Every function, named or anonymous, is compiled once. Variables
+  it reads from enclosing scopes become hidden trailing parameters on
+  direct calls, which keeps calls to named functions flat. When a function
+  is used as a value, a heap `LiftClosure` record is allocated holding a
+  reference count, a pointer to a per-function *thunk*, and the captured
+  values (with type tags, so heap captures are retained and released with
+  the closure). An indirect call loads the thunk pointer and calls it with
+  the closure and the arguments; the thunk unpacks the captures and calls
+  the body. Closures are reference counted like every other heap value under
+  the ownership rule in `src/cranelift/codegen.rs`.
+
+Type aliases can name function types (`type IntOp = Fn(Int, Int): Int`), and
+equality on function values holds only for the same closure.

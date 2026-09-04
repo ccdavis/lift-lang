@@ -1,94 +1,51 @@
-# Lift Language Documentation
+# Lift documentation
 
-This directory contains comprehensive documentation for the Lift programming language.
+The documents below describe the code as it is now. Anything dated, or that
+reports a status, plan or benchmark from an earlier point in the project,
+lives in [`history/`](history/README.md) and is not maintained.
 
-## Performance & Benchmarks
+## Language
 
-### Mandelbrot Benchmarks
-- **[LARGE_SCALE_BENCHMARKS.md](LARGE_SCALE_BENCHMARKS.md)** - Comprehensive performance comparison at 200×100 resolution
-  - Lift JIT: 10ms (1st place 🥇)
-  - Python Iterative: 40ms (2nd place)
-  - Python Recursive: 130ms (3rd place)
-  - Lift Interpreter: 2,080ms (4th place)
+- **[SEMANTICS.md](SEMANTICS.md)** — the authoritative language rules:
+  arithmetic, evaluation order, named arguments, `Unit`, closures, structs,
+  equality, strings, indexing, maps, shadowing, aliases, recursion, errors.
+  Every rule is pinned by tests that run under both backends.
+- **[SYNTAX.md](SYNTAX.md)** — the grammar in BNF, tokens and escapes,
+  reserved words, operator precedence, a complete worked example.
+- **[MUTABILITY_GUIDE.md](MUTABILITY_GUIDE.md)** — `let` vs `let var` and the
+  `:=` assignment expression.
+- **[PARAMETER_SEMANTICS.md](PARAMETER_SEMANTICS.md)** — immutable parameters
+  and the `cpy` modifier; what each backend does with them.
+- **[USER_DEFINED_TYPE_METHODS.md](USER_DEFINED_TYPE_METHODS.md)** — defining
+  methods on type aliases, structs and built-in types; how method lookup
+  resolves through alias chains.
+- **[COLLECTION_TYPE_ALIAS_METHODS.md](COLLECTION_TYPE_ALIAS_METHODS.md)** —
+  methods on aliases of `List` and `Map`, and where the alias is lost.
+- **[HIGHER_ORDER_FUNCTIONS.md](HIGHER_ORDER_FUNCTIONS.md)** — `Fn` types,
+  lambdas, functions as values, captures, and how the JIT implements them.
 
-- **[COMPILER_RESULTS.md](COMPILER_RESULTS.md)** - JIT compiler fix and performance results
-  - How the global variable issue was fixed
-  - 208x speedup over interpreter
-  - Compiler limitations discovered
+## Tooling
 
-- **[benchmark_results.md](benchmark_results.md)** - Original benchmark results (60×30 resolution)
-  - Lift interpreter vs Python comparison
-  - 8x performance difference
+- **[LSP.md](LSP.md)** — the language server: pipeline, isolation, snapshot
+  and index, completion rules, tests, editor wiring.
+- **[../INSTALL.md](../INSTALL.md)** — installing the binaries and editor support.
+- **[../CLAUDE.md](../CLAUDE.md)** — the developer guide: commands,
+  architecture of the front end, interpreter, JIT, runtime and server,
+  language reference, changelog, known limitations, test layout.
+- **[../README.md](../README.md)** — project overview.
 
-- **[iterative_comparison.md](iterative_comparison.md)** - Recursive vs iterative implementation analysis
-  - Why iterative is 750x slower in Lift interpreter
-  - Python handles both approaches efficiently
+## Examples
 
-- **[MANDELBROT_SUMMARY.md](MANDELBROT_SUMMARY.md)** - Complete project summary
-  - All implementations and results
-  - Key insights and recommendations
+- [`examples/repl_session.lt.txt`](examples/repl_session.lt.txt) — an
+  annotated REPL transcript (not a runnable program).
+- [`../examples/mandelbrot/`](../examples/mandelbrot/README.md) — Mandelbrot
+  renderers in Lift, Python, Ruby, C and Go, with the benchmark scripts and
+  the most recent measured results.
+- [`../tests/`](../tests/README.md) — the program corpus run under both
+  backends; `tests/README.md` lists what each program covers.
 
-## Language Features
+## Archive
 
-### Type System & Methods
-- **[TIER1_IMPLEMENTATION_SUMMARY.md](TIER1_IMPLEMENTATION_SUMMARY.md)** - Built-in methods documentation
-  - String methods (8 methods)
-  - List methods (7 methods)
-  - Map methods (4 methods)
-  - Method syntax and UFCS
-
-- **[METHOD_SYSTEM_ANALYSIS.md](METHOD_SYSTEM_ANALYSIS.md)** - Method system design analysis
-- **[USER_DEFINED_TYPE_METHODS.md](USER_DEFINED_TYPE_METHODS.md)** - User-defined method support
-- **[COLLECTION_TYPE_ALIAS_METHODS.md](COLLECTION_TYPE_ALIAS_METHODS.md)** - Methods on type aliases
-
-### Language Semantics
-- **[MUTABILITY_GUIDE.md](MUTABILITY_GUIDE.md)** - Guide to `let` vs `let var`
-  - Immutable by default
-  - Assignment expressions
-  - Compile-time checking
-
-- **[PARAMETER_SEMANTICS.md](PARAMETER_SEMANTICS.md)** - Function parameter behavior
-  - Immutable parameters (default)
-  - `cpy` modifier for mutable parameters
-  - Pass-by-reference vs pass-by-value
-
-### What's New
-- **[WHATS_NEW.md](WHATS_NEW.md)** - Recent language additions and changes
-
-### Language Reference
-- **[SYNTAX.md](SYNTAX.md)** - Formal syntax specification in BNF notation
-
-## Compiler & Implementation
-
-### Compiler Status
-- **[COMPILER_STATUS.md](COMPILER_STATUS.md)** - JIT compiler feature coverage and current status
-
-### Struct Implementation
-- **[STRUCT_IMPLEMENTATION_STATUS.md](STRUCT_IMPLEMENTATION_STATUS.md)** - Current struct support status (100% complete)
-- **[STRUCT_COMPILER_DESIGN.md](STRUCT_COMPILER_DESIGN.md)** - Struct compiler design
-
-## Feature Planning
-- **[FEATURE_ANALYSIS.md](FEATURE_ANALYSIS.md)** - Feature analysis and planning
-- **[FEATURE_RECOMMENDATIONS.md](FEATURE_RECOMMENDATIONS.md)** - Recommended features and priorities
-- **[DOCUMENTATION_INDEX.md](DOCUMENTATION_INDEX.md)** - Documentation organization
-
-## Quick Links
-
-### Getting Started
-- See [../README.md](../README.md) for installation and basic usage
-- See [../CLAUDE.md](../CLAUDE.md) for development guidelines
-
-### Examples
-- Mandelbrot visualizers: [../examples/mandelbrot/](../examples/mandelbrot/)
-- Test programs: [../tests/](../tests/)
-
-### Performance Summary
-
-**Lift JIT Compiler Performance (200×100 Mandelbrot):**
-- ✅ 10ms execution time
-- ✅ 4x faster than Python iterative
-- ✅ 13x faster than Python recursive
-- ✅ 208x faster than Lift interpreter
-- ✅ 2,000 points/ms throughput
-
-**Key Takeaway:** Lift's JIT compiler produces production-ready native code that outperforms Python significantly on compute-intensive tasks!
+- [`history/`](history/README.md) — status reports, implementation plans,
+  design notes and benchmark logs from earlier stages. They describe
+  superseded designs and are kept only as a record.

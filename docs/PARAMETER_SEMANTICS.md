@@ -1,73 +1,59 @@
-# Function Parameter Semantics in Lift
+# Function parameter semantics
 
-## Overview
+Parameters are immutable bindings unless marked `cpy`. The rules are the
+same in the interpreter and the JIT; the section at the end says what each
+backend does underneath.
 
-Lift enforces immutability for function parameters by default, preparing for a compiled version with reference semantics. The `cpy` modifier enables pass-by-value behavior when mutation is needed.
-
-## Parameter Types
-
-### 1. Regular Parameters (Pass by Reference - Immutable)
-
-**Default behavior:** Parameters are immutable inside the function.
+## Regular parameters: immutable
 
 ```lift
-function increment(x: Int): Int {
-    // x := x + 1;    // ERROR: Cannot assign to immutable variable 'x'
-    x + 1             // Must use expressions instead
+function double(x: Int): Int {
+    // x := x + 1;   would be a compile error
+    x * 2
 };
+output(double(x: 21))
 ```
 
-**Rationale:**
-- Prepares for compiled version with reference semantics
-- Prevents accidental mutation of caller's data
-- Encourages functional programming style
-- More efficient (no copying) for large data structures
+```
+42
+```
 
-### 2. Copy Parameters (Pass by Value - Mutable)
+Assigning to a regular parameter is rejected at compile time:
 
-**With `cpy` keyword:** Parameters are copied and mutable inside the function.
+```lift
+function bad(x: Int): Int {
+    x := x + 1;
+    x
+};
+output(bad(x: 1))
+```
+
+```
+Type check Error: line 2, col 5: Cannot assign to immutable variable 'x'. Use 'let var' to declare mutable variables.
+```
+
+(The message suggests `let var`; for a parameter the fix is `cpy`.)
+
+## `cpy` parameters: a mutable binding
+
+`cpy` before a parameter name makes the binding mutable inside the function.
+The caller's variable is never affected, because a Lift value of any type
+other than a struct is immutable and assignment only rebinds.
 
 ```lift
 function increment(cpy x: Int): Int {
-    x := x + 1;       // OK: x is a mutable copy
+    x := x + 1;
     x
 };
 
 let value = 5;
 let result = increment(x: value);
-output(value);        // 5 (original unchanged)
-output(result);       // 6
+output(value, result)
 ```
 
-**Key Points:**
-- Use `cpy` keyword before parameter name
-- Parameter is copied when function is called
-- Can be modified inside function without affecting caller
-- Original value is never changed
-
-## Syntax
-
-```lift
-function name(param1: Type1, cpy param2: Type2, param3: Type3): ReturnType {
-    // param1 is immutable
-    // param2 is mutable (copied)
-    // param3 is immutable
-    ...
-};
 ```
-
-## Examples
-
-### Basic Immutability
-
-```lift
-function double(x: Int): Int {
-    // Cannot modify x
-    x * 2
-};
+5 6
 ```
-
-### Using cpy for Local Mutation
 
 ```lift
 function accumulate(cpy total: Int, value: Int): Int {
@@ -75,146 +61,92 @@ function accumulate(cpy total: Int, value: Int): Int {
     total := total * 2;
     total
 };
-
-let sum = accumulate(total: 10, value: 5);
-output(sum);  // 30: (10 + 5) * 2
+output(accumulate(total: 10, value: 5))
 ```
 
-### Mixed Parameters
-
-```lift
-function process(base: Int, cpy accumulator: Int, multiplier: Int): Int {
-    // base := base + 1;           // ERROR: immutable
-    accumulator := accumulator + base;  // OK: cpy parameter
-    // multiplier := multiplier * 2;    // ERROR: immutable
-    accumulator * multiplier
-};
 ```
-
-### String Example
+30
+```
 
 ```lift
 function append_suffix(cpy text: Str, suffix: Str): Str {
-    text := text + suffix;   // OK: text is copied
+    text := text + suffix;
     text
 };
 
 let original = 'Hello';
 let modified = append_suffix(text: original, suffix: ' World');
-output(original);  // 'Hello' (unchanged)
-output(modified);  // 'Hello World'
+output(original, modified)
 ```
 
-### When NOT to Use cpy
+```
+'Hello' 'Hello World'
+```
+
+### `cpy` does not deep-copy
+
+`cpy` changes the *binding*, not the value. Structs have reference semantics
+(SEMANTICS.md), so a `cpy` struct parameter still names the caller's struct
+and a field assignment through it is visible to the caller:
 
 ```lift
-// Don't use cpy if you don't need to modify the parameter
-function calculate(cpy x: Int, cpy y: Int): Int {  // Unnecessary copies!
-    x + y  // Never modify x or y, so cpy is wasteful
-};
+type Point = struct(x: Int, y: Int);
+function bump(cpy p: Point): Unit { p.y := 99 };
 
-// Better:
-function calculate(x: Int, y: Int): Int {
-    x + y
-};
+let var a = Point(x: 1, y: 2);
+bump(p: a);
+output(a)
 ```
 
-## Error Messages
+```
+Point { x: 1, y: 99 }
+```
 
-### Attempting to Modify Immutable Parameter
+What `cpy` does let you do with a struct parameter is rebind it
+(`p := Point(x: 0, y: 0)`) or assign its fields, which an ordinary parameter
+does not allow.
+
+## Mixed parameters
 
 ```lift
-function bad(x: Int): Int {
-    x := x + 1;
-    x
+function process(base: Int, cpy accumulator: Int, multiplier: Int): Int {
+    accumulator := accumulator + base;
+    accumulator * multiplier
 };
+output(process(base: 2, accumulator: 3, multiplier: 10))
 ```
 
-**Error:** `Type check Error: Cannot assign to immutable variable 'x'. Use 'let var' to declare mutable variables.`
-
-**Note:** The error message suggests `let var`, but for parameters, use `cpy` instead.
-
-### Type Mismatch
-
-```lift
-function bad(cpy x: Int): Str {
-    x := 'hello';  // Wrong type
-    x
-};
+```
+50
 ```
 
-**Error:** `Type check Error: Cannot assign Str to variable x of type Int`
+## Arguments
 
-## Best Practices
+Every call names its arguments; they are evaluated in source order and then
+bound by name, so the order at the call site is free. Unknown, duplicate and
+missing names are compile errors. A call through an `Fn`-typed value is
+positional (the names written are ignored) because function types carry no
+parameter names.
 
-1. **Default to Immutable**: Use regular parameters by default
-2. **Use `cpy` Sparingly**: Only use when you need local mutation
-3. **Consider Alternatives**: Often you can use expressions instead of mutation
-4. **Performance**: `cpy` involves copying data; avoid for large structures unless necessary
-5. **Clarity**: `cpy` makes mutation intent explicit
+## What the backends do
 
-## Design Rationale
+- **Interpreter.** Every parameter gets a slot in the call's frame holding a
+  `Value`. Values are cheap to clone: strings, lists and maps are reference
+  counted and immutable, structs are shared `Rc`s. `cpy` only marks the slot
+  as assignable.
+- **JIT.** Arguments are passed *borrowed*: the callee never releases a
+  parameter, and the caller releases an owned argument after the call. A
+  `cpy` parameter of a heap type is retained on entry and released on exit,
+  because the body may reassign it. See the ownership invariant at the top of
+  `src/cranelift/codegen.rs`.
 
-### Why Immutable by Default?
+## Guidance
 
-1. **Safety**: Prevents accidental modification of caller's data
-2. **Reasoning**: Easier to reason about function behavior
-3. **Compilation**: Prepares for reference semantics in compiled version
-4. **Functional Style**: Encourages pure functions
+1. Leave parameters immutable unless the body actually reassigns them.
+2. Use `cpy` for accumulator-style code where rebinding reads better than
+   threading a new value through expressions.
+3. Do not expect `cpy` to isolate a struct; build a new struct if you need a
+   copy.
 
-### Why Provide `cpy`?
-
-1. **Convenience**: Avoids manual copying in function body
-2. **Clarity**: Makes intent explicit at function signature
-3. **Flexibility**: Allows imperative style when needed
-4. **Common Pattern**: Many algorithms naturally use accumulator patterns
-
-## Future Considerations
-
-When Lift gets a compiler:
-- Regular parameters will use reference semantics (no copying)
-- `cpy` parameters will continue to copy
-- This design ensures current code works correctly when compiled
-
-## Comparison with Other Languages
-
-### Rust
-```rust
-fn increment(x: i32) -> i32 {  // Immutable by default
-    x + 1
-}
-
-fn increment_mut(mut x: i32) -> i32 {  // Similar to cpy
-    x += 1;
-    x
-}
-```
-
-### Swift
-```swift
-func increment(x: Int) -> Int {  // Immutable by default
-    return x + 1
-}
-
-func increment(var x: Int) -> Int {  // Was similar to cpy (deprecated)
-    x += 1
-    return x
-}
-```
-
-### Lift
-```lift
-function increment(x: Int): Int {  // Immutable by default
-    x + 1
-};
-
-function increment(cpy x: Int): Int {  // Mutable copy with cpy
-    x := x + 1;
-    x
-};
-```
-
-## Test Files
-
-- `tests/test_cpy_params.lt` - Demonstrates cpy parameter usage
-- `tests/test_immutable_params_error.lt` - Shows immutability errors
+The corpus programs for these rules are listed in
+[`../tests/README.md`](../tests/README.md).

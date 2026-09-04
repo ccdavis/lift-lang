@@ -1,13 +1,22 @@
-# User-Defined Methods on Type Aliases
+# User-defined methods
 
-## Overview
+Methods can be defined on type aliases, on struct types, and on the built-in
+types `Int`, `Flt`, `Bool`, `Str`, `List`, `Map` and `Range`:
 
-Lift now supports defining custom methods on type aliases. This allows you to extend primitive and composite types with domain-specific behavior while maintaining type safety.
+```
+function TypeName.method_name(params): ReturnType { body }
+```
 
-## Features
+Inside the body `self` is the receiver. It is implicit: declaring a `self`
+parameter is an error (`self is implicit in a method and cannot be declared
+as a parameter`). A method is called with dot syntax, `value.method(args)`,
+or as a plain function with the receiver as the `self` argument,
+`method(self: value, args)` — the two forms are interchangeable.
 
-### ✅ Custom Methods on Type Aliases
-Define methods that are associated with your type alias, not the underlying type:
+## Methods on aliases
+
+An alias is structurally the same as the type it names, but it is its own
+name for method lookup:
 
 ```lift
 type Temperature = Flt;
@@ -17,21 +26,15 @@ function Temperature.to_celsius(): Temperature {
 };
 
 let temp: Temperature = 98.6;
-output(temp.to_celsius());  // Works!
+output(temp.to_celsius())
 ```
 
-### ✅ Type Alias Inheritance of Built-in Methods
-Type aliases automatically inherit all built-in methods from their underlying type:
-
-```lift
-type PersonName = Str;
-
-let name: PersonName = 'alice';
-output(name.upper());  // 'ALICE' - uses built-in upper() method
+```
+36.99999999999999
 ```
 
-### ✅ Method Chaining
-Combine custom and built-in methods:
+A value typed with an alias still has all the built-in methods of the
+underlying type, and user and built-in methods chain freely:
 
 ```lift
 type Message = Str;
@@ -41,45 +44,14 @@ function Message.exclaim(): Message {
 };
 
 let msg: Message = 'hello';
-output(msg.exclaim().upper());  // 'HELLO!'
+output(msg.upper(), msg.exclaim().upper(), exclaim(self: msg))
 ```
 
-### ✅ Type Safety
-Methods are properly type-checked and associated with the specific type alias:
-
-```lift
-type Celsius = Flt;
-type Fahrenheit = Flt;
-
-function Celsius.to_fahrenheit(): Fahrenheit {
-    self * 1.8 + 32.0
-};
-
-// Only works on Celsius, not on regular Flt or Fahrenheit
-let temp_c: Celsius = 20.0;
-output(temp_c.to_fahrenheit());  // ✓ Works
-
-let temp_f: Fahrenheit = 68.0;
-// temp_f.to_fahrenheit()  // ✗ Error: method not found for Fahrenheit
+```
+'HELLO' 'HELLO!' 'hello!'
 ```
 
-## How It Works
-
-### Method Resolution Order
-
-1. **Check for method on type alias**: If the receiver is a type alias (e.g., `Temperature`), first look for methods defined on that specific alias
-2. **Fallback to underlying type**: If not found, look for methods on the underlying type (e.g., `Flt`)
-3. **Built-in methods**: Built-in methods are always available through the underlying type
-
-### Type Preservation
-
-- Type aliases are preserved throughout the type system
-- Method parameters maintain their TypeRef association
-- This allows methods to be properly associated with the alias, not the base type
-
-## Examples
-
-### Temperature Conversion
+## Two aliases of the same type are different namespaces
 
 ```lift
 type Celsius = Flt;
@@ -95,92 +67,109 @@ function Fahrenheit.to_celsius(): Celsius {
 
 let temp_c: Celsius = 20.0;
 let temp_f: Fahrenheit = temp_c.to_fahrenheit();
-output('20C =', temp_f, 'F');
+output(temp_c, temp_f, temp_f.to_celsius())
 ```
 
-### Domain-Specific Methods
+```
+20 68 20
+```
+
+Calling `to_fahrenheit` on a `Fahrenheit` value, or on a plain `Flt`, is a
+compile error. The error names the type that does have the method:
+
+```lift
+type Celsius = Flt;
+function Celsius.to_fahrenheit(): Flt { self * 1.8 + 32.0 };
+let plain: Flt = 20.0;
+output(plain.to_fahrenheit())
+```
+
+```
+Name Error: line 4, col 8: no method 'to_fahrenheit' on type Flt; a method 'to_fahrenheit' exists on type Celsius
+```
+
+## Methods on structs and built-in types
+
+```lift
+type Point = struct(x: Int, y: Int);
+function Point.sum(): Int { self.x + self.y };
+function Point.scaled(k: Int): Point { Point(x: self.x * k, y: self.y * k) };
+
+function Int.double(): Int { self * 2 };
+function Bool.flip(): Bool { not self };
+
+let p = Point(x: 1, y: 2);
+output(p.sum(), p.scaled(k: 3), sum(self: p), 4.double(), true.flip())
+```
+
+```
+3 Point { x: 3, y: 6 } 3 8 false
+```
+
+## How lookup works
+
+For a receiver of type `T`, the checker builds the list of namespaces to
+search, most specific first (`semantic::method_namespace`):
+
+1. If `T` is an alias, the alias's own name, then each alias it chains
+   through (`type C = B; type B = A; type A = Int` searches `C`, `B`, `A`).
+2. A struct's own name (structs are nominal; the search stops there).
+3. The built-in namespace of the underlying type (`Str`, `List`, `Map`,
+   `Int`, …), where the built-in methods and user methods on built-in types
+   live.
+
+The method `m` resolves to `"{namespace}.m"` for the first namespace that
+defines it. Aliases may chain to any depth; a cycle (`type A = B; type B =
+A`) is a compile error.
+
+Built-in methods whose result is an element of the receiver keep the
+element's alias: `first()` on a `List of Name` has type `Name`, so `Name`'s
+methods are callable on it. Built-ins that return a *new collection*
+(`slice`, `reverse`, `split`, `keys`, `values`) return the underlying
+collection type, not the receiver's alias; see
+[COLLECTION_TYPE_ALIAS_METHODS.md](COLLECTION_TYPE_ALIAS_METHODS.md).
+
+## Domain examples
 
 ```lift
 type Age = Int;
 
-function Age.is_adult(): Bool {
-    self >= 18
-};
-
-function Age.is_senior(): Bool {
-    self >= 65
-};
+function Age.is_adult(): Bool { self >= 18 };
+function Age.is_senior(): Bool { self >= 65 };
 
 let age: Age = 25;
-if age.is_adult() {
-    output('You can vote!');
-};
+if age.is_adult() { output('You can vote!') };
+output(age.is_senior())
 ```
 
-### String Enhancement
+```
+'You can vote!'
+false
+```
 
 ```lift
 type PersonName = Str;
 
-function PersonName.formal_greeting(): Str {
-    'Dear ' + self + ','
-};
-
-function PersonName.casual_greeting(): Str {
-    'Hey ' + self + '!'
-};
+function PersonName.formal_greeting(): Str { 'Dear ' + self + ',' };
+function PersonName.casual_greeting(): Str { 'Hey ' + self + '!' };
 
 let name: PersonName = 'Alice';
-output(name.formal_greeting());  // 'Dear Alice,'
-output(name.casual_greeting());  // 'Hey Alice!'
+output(name.formal_greeting());
+output(name.casual_greeting())
 ```
 
-## Test Files
+```
+'Dear Alice,'
+'Hey Alice!'
+```
 
-- `tests/test_type_alias_comprehensive.lt` - Full demonstration of all features
-- `tests/test_custom_type_alias_methods.lt` - Custom methods on various type aliases
-- `tests/test_type_alias_methods_simple.lt` - Built-in methods on type aliases
+## Limits
 
-## Implementation Details
+- A method name must be an identifier, so reserved words (`len`, `of`,
+  `to`, …) cannot be method names.
+- There is no overloading: one method name per namespace.
+- No generic methods or `Self` type: a method declared on `Names` (an alias
+  of `List of Str`) is not found on a `List of Str` produced by `slice`.
 
-### Key Changes
-
-1. **Type Preservation in Parameters** (src/semantic_analysis.rs:396-401)
-   - Parameter types are validated but not resolved
-   - TypeRef associations are preserved
-   - Enables proper method-to-alias binding
-
-2. **Method Resolution** (src/semantic_analysis.rs:258-335)
-   - First tries to find method on type alias name
-   - Falls back to underlying type if not found
-   - Supports both custom and built-in methods
-
-3. **Type Checking** (src/semantic_analysis.rs:1022-1160)
-   - Resolves TypeRefs only for compatibility checking
-   - Preserves original types for error messages
-   - Handles both TypeRef and resolved type comparisons
-
-4. **Generic Method Dispatch** (src/interpreter.rs:129-178)
-   - Uses BuiltinMethod enum for all built-in methods
-   - No hard-coded method names in interpreter
-   - Extensible for future built-in methods
-
-## Limitations
-
-### Current
-- Collection type aliases (e.g., `type Names = List of Str`) work but have some edge cases with methods
-- Methods return the declared type, which may be the alias or the underlying type depending on the signature
-
-### Future Enhancements
-- User-defined structs with custom methods
-- Methods on collection type aliases with full support
-- Method overloading based on parameter types
-- Generic methods with type parameters
-
-## Compatibility
-
-- ✅ All existing built-in methods work unchanged
-- ✅ Method syntax (`obj.method()`) fully supported
-- ✅ UFCS syntax (`method(self: obj)`) fully supported
-- ✅ Type inference works with type aliases
-- ✅ Backward compatible with existing code
+Both backends implement these rules identically; the corpus programs that
+cover them are listed in [`../tests/README.md`](../tests/README.md).

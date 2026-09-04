@@ -1,128 +1,76 @@
-# Mandelbrot Set Visualizer Examples
+# Mandelbrot set examples and benchmarks
 
-This directory contains Mandelbrot set visualizers implemented in Lift and Python, demonstrating the performance characteristics of different approaches and implementations.
+Renderers of the Mandelbrot set as ASCII art, in Lift and in a few other
+languages, used as the project's standing benchmark. Every Lift program here
+runs under both the interpreter and the JIT and produces the same output.
 
 ## Files
 
-### Lift Implementations
+### Lift
 
-#### Working Versions
-- **`mandelbrot_recursive.lt`** - Recursive implementation (60×30, 50 iterations)
-  - ✅ Works with interpreter (80ms)
-  - ✅ **Works with JIT compiler (<1ms)** - RECOMMENDED
-  - Uses functional recursion
-  - Best for Lift's JIT compiler
+| File | Shape | Notes |
+|---|---|---|
+| `mandelbrot_recursive.lt` | 60×30, 50 iterations | escape test and row building by recursion |
+| `mandelbrot_iterative.lt` | 60×30, 50 iterations | `while` loops throughout; the program `benchmark_mandelbrot.sh` times |
+| `mandelbrot.lt` | 60×30, 50 iterations | `while` loops, with the scale factors written as literals |
+| `mandelbrot_large.lt` | 200×100, 100 iterations | 20,000 points, recursive |
+| `mandelbrot_bench.lt` | 1000×1000, 500 iterations | `while` loops; the program `benchmark_mandelbrot_500.sh` times |
 
-- **`mandelbrot_large.lt`** - Large recursive version (200×100, 100 iterations)
-  - ✅ Works with interpreter (2,080ms)
-  - ✅ **Works with JIT compiler (10ms)** - RECOMMENDED FOR BENCHMARKING
-  - 20,000 points for accurate performance measurements
-  - **Fastest implementation overall!**
+### Other languages
 
-#### Alternative Versions
-- **`mandelbrot_iterative.lt`** - Iterative implementation (60×30, 50 iterations)
-  - ✅ Works with interpreter (slower)
-  - ✅ Works with JIT compiler
-  - Uses iterative while loops
+- `mandelbrot.py`, `mandelbrot_iterative.py`, `mandelbrot_large.py`,
+  `mandelbrot_large_iterative.py` — Python counterparts of the small and
+  large Lift programs.
+- `mandelbrot_iterative.rb` — Ruby, used by `benchmark_mandelbrot.sh`.
+- `mandelbrot_bench.py`, `mandelbrot_bench.c`, `mandelbrot_bench.go` —
+  1000×1000 counterparts for `benchmark_mandelbrot_500.sh`, which checks that
+  all of them print byte-identical output before timing anything.
 
-### Python Implementations
-
-#### Small Versions (60×30, 50 iterations)
-- **`mandelbrot.py`** - Recursive implementation
-  - Average: 13ms
-  - Uses recursion like Lift
-
-- **`mandelbrot_iterative.py`** - Iterative implementation
-  - Average: 10ms
-  - Standard imperative approach
-
-#### Large Versions (200×100, 100 iterations)
-- **`mandelbrot_large.py`** - Large recursive version
-  - Average: 130ms (excluding warmup)
-  - Good for comparison with Lift
-
-- **`mandelbrot_large_iterative.py`** - Large iterative version
-  - Average: 40ms
-  - Python's fastest approach
-
-## Usage
-
-### Running Lift Versions
+## Running
 
 ```bash
-# Interpreter (slow but works everywhere)
-cargo run --release -- examples/mandelbrot/mandelbrot_recursive.lt
-
-# JIT Compiler (FAST! - recommended)
-cargo run --release -- --compile examples/mandelbrot/mandelbrot_recursive.lt
-
-# Large benchmark version
-cargo run --release -- --compile examples/mandelbrot/mandelbrot_large.lt
-```
-
-### Running Python Versions
-
-```bash
-# Small versions
-python3 examples/mandelbrot/mandelbrot.py
-python3 examples/mandelbrot/mandelbrot_iterative.py
-
-# Large versions
+cargo build --release
+target/release/lift-lang examples/mandelbrot/mandelbrot_recursive.lt            # interpreter
+target/release/lift-lang --compile examples/mandelbrot/mandelbrot_recursive.lt  # JIT
+target/release/lift-lang --compile examples/mandelbrot/mandelbrot_large.lt
 python3 examples/mandelbrot/mandelbrot_large.py
-python3 examples/mandelbrot/mandelbrot_large_iterative.py
 ```
 
-## Performance Results
+Output is one line per row: `*` for a point in the set, `.` for a point
+that escaped (each line is printed as a Lift string, so it appears in single
+quotes). The bulbous shape should be visible.
 
-### Small Scale (60×30, 50 iterations = 1,800 points)
+## Benchmarking
 
-| Implementation | Time | Status |
-|----------------|------|--------|
-| Lift JIT (Recursive) | <1ms | 🥇 Fastest |
-| Python (Iterative) | 10ms | ✅ Good |
-| Python (Recursive) | 13ms | ✅ Good |
-| Lift Interpreter (Recursive) | 80ms | ✅ OK |
+```bash
+scripts/benchmark_mandelbrot.sh            # Python 3, Ruby, Lift interpreter, Lift JIT (60×30, 5 runs each)
+scripts/benchmark_mandelbrot_500.sh [RUNS] # C -O2/-O3, Go, Lift JIT, Lift interpreter, Python 3 (1000×1000, default 5 runs)
+```
 
-### Large Scale (200×100, 100 iterations = 20,000 points)
+Both scripts build Lift in release mode first. `benchmark_mandelbrot.sh`
+needs `python3` and `ruby`; `benchmark_mandelbrot_500.sh` needs `gcc`, `go`
+and `python3`. The per-run progress of `benchmark_mandelbrot.sh` goes to
+**stderr** and only the summary table to stdout, so
+`scripts/benchmark_mandelbrot.sh 2>/dev/null` prints just the results.
+`benchmark_mandelbrot_500.sh` reports the minimum over its runs, which is
+more stable than the mean for a microbenchmark, and takes a long time in the
+interpreter (tens of seconds per run at 1000×1000).
 
-| Implementation | Time | vs Best |
-|----------------|------|---------|
-| **Lift JIT (Recursive)** | **10ms** | **1.0x (baseline)** |
-| Python (Iterative) | 40ms | 4.0x slower |
-| Python (Recursive) | 130ms | 13.0x slower |
-| Lift Interpreter (Recursive) | 2,080ms | 208x slower |
+Tips for timing by hand:
 
-## Key Insights
-
-1. **Lift JIT is the fastest** - Beats Python by 4-13x
-2. **Recursive works best in Lift** - Both interpreter and compiler support it well
-3. **JIT provides massive speedup** - 208x faster than interpreter
-4. **Use --compile flag** - Essential for production performance
-
-## Benchmarking Tips
-
-1. **Use the large versions** for accurate timing (small version is too fast to measure accurately)
-2. **Run multiple times** to account for warmup/caching
-3. **Redirect output** to `/dev/null` when benchmarking to avoid I/O overhead
-4. **Use `/usr/bin/time -f`** for accurate timing measurements
-
-Example benchmark command:
 ```bash
 /usr/bin/time -f "Time: %E (user: %U, sys: %S)" \
-  ./target/release/lift-lang --compile examples/mandelbrot/mandelbrot_large.lt > /dev/null
+  target/release/lift-lang --compile examples/mandelbrot/mandelbrot_large.lt > /dev/null
 ```
 
-## Documentation
+Redirect output to `/dev/null` so I/O does not dominate, and prefer the
+large programs; the small ones finish in a few milliseconds under the JIT,
+below the resolution of a shell timer.
 
-See [../../docs/](../../docs/) for detailed performance analysis:
-- `LARGE_SCALE_BENCHMARKS.md` - Comprehensive benchmark results
-- `COMPILER_RESULTS.md` - How the compiler was fixed
-- `MANDELBROT_SUMMARY.md` - Complete project summary
+## Results
 
-## Output
-
-All versions produce ASCII art visualizations of the Mandelbrot set:
-- `*` = point is in the Mandelbrot set
-- `.` = point escaped (not in set)
-
-The characteristic bulbous fractal shape should be clearly visible in the output.
+The most recent measured results, with the commit and machine they were
+taken on, are in [`BENCHMARK_RESULTS.md`](BENCHMARK_RESULTS.md). Older
+analyses (the first interpreter-vs-Python comparison, the recursive-vs-
+iterative investigation, the interpreter optimisation work) are archived in
+[`../../docs/history/`](../../docs/history/README.md).

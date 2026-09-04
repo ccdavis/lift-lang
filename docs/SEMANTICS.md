@@ -8,7 +8,7 @@ backends. Each item is pinned by tests that run in both modes.
 | Topic | Rule |
 |---|---|
 | Integer arithmetic | Wraps on overflow (two's complement, like the JIT already did). No checked or saturating arithmetic. |
-| Division | Integer division or modulo by zero is a runtime error in both backends. |
+| Division | Integer division by zero is a runtime error in both backends. (There is no modulo operator.) |
 | `and` / `or` | Short-circuit: the right operand is evaluated only when it can affect the result. |
 | Argument evaluation | Call arguments are evaluated in source order, then bound to parameters by name. |
 | Keyword arguments | Every call names its arguments. Unknown, duplicate and missing names are compile errors. Calls through an `Fn`-typed value are positional, since `Fn` types carry no names. |
@@ -22,7 +22,7 @@ backends. Each item is pinned by tests that run in both modes.
 | Struct types | Nominal: two struct types with identical fields are different types. |
 | Equality | `=` and `<>` are structural for every type: numbers, strings, booleans, ranges, lists, maps and structs (structs compare field by field). |
 | Ordering | `<`, `<=`, `>`, `>=` are defined for `Int` and `Flt` only. |
-| Strings | Stored without their quotes. Literals accept the escapes `\'`, `\\`, `\n`, `\t`. `len`, `substring` and string indices count characters, not bytes. `output` prints strings in single quotes. |
+| Strings | Stored without their quotes. Literals accept the escapes `\'`, `\\`, `\n`, `\t`. `len` and the indices of `substring` count characters, not bytes (strings cannot be indexed with `[]`). `output` prints strings in single quotes. |
 | `substring` / `slice` | Require `0 <= start <= end <= len`; anything else is a runtime error. |
 | Indexing | An out-of-bounds list index or a missing map key is a runtime error. |
 | Maps | Keys are `Int`, `Str` or `Bool`. Display and `keys()`/`values()` order is by key value. |

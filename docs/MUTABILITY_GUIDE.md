@@ -1,137 +1,151 @@
 # Mutability in Lift
 
-## Overview
+Lift bindings are immutable unless declared otherwise:
 
-Lift now supports both immutable and mutable variables with explicit syntax:
+- **`let`** — an immutable binding (the default, and the one to reach for).
+- **`let var`** — a mutable binding that may be reassigned with `:=`.
 
-- **`let`** - Declares an immutable variable (default, recommended)
-- **`let var`** - Declares a mutable variable (use when reassignment is needed)
+Mutability is a property of the *binding*, not of the value. Strings, lists,
+maps and ranges are immutable values in any case; a struct is a shared value
+that can be changed through a `let var` binding (see [SEMANTICS.md](SEMANTICS.md)).
 
 ## Syntax
 
-### Immutable Variables (let)
-
 ```lift
-let x = 5;              // Immutable, type inferred
-let y: Int = 10;        // Immutable with type annotation
-let name = 'Alice';     // Immutable string
+let x = 5;              // immutable, type inferred
+let y: Int = 10;        // immutable, explicit type
+let var count = 0;      // mutable, type inferred
+let var message: Str = 'Hello';  // mutable, explicit type
 
-// x := 10;             // COMPILE ERROR: Cannot assign to immutable variable
+count := count + 1;     // assignment
+message := 'World';
+output(x, y, count, message)
 ```
 
-### Mutable Variables (let var)
-
-```lift
-let var count = 0;      // Mutable, type inferred
-count := count + 1;     // OK: Assignment allowed
-count := 5;             // OK: Reassignment works
-
-let var message: Str = 'Hello';  // Mutable with type annotation
-message := 'World';     // OK: Can reassign
+```
+5 10 1 'World'
 ```
 
-## Assignment Operator (`:=`)
+## The assignment expression `:=`
 
-The assignment operator `:=` is used to reassign mutable variables:
-
-- **Only works on `let var` variables**
-- **Compile-time error** if used on immutable (`let`) variables
-- Returns `Unit` (no value, expression-based)
-- Type-checked for compatibility
+- Reassigns a `let var` binding, a `cpy` parameter, or a field of a struct
+  held in a `let var` binding (`p.x := 1`).
+- Is an expression of type `Unit`: it cannot be bound, passed or returned.
+- Is type-checked: the new value must have the binding's type.
+- Assigning to a `let` binding or an ordinary parameter is a compile error.
 
 ```lift
 let var x = 5;
-x := 10;              // OK
-x := x + 5;           // OK: Can use in expressions
-
-let y = 5;
-// y := 10;           // ERROR: Cannot assign to immutable variable 'y'
+x := 10;
+x := x + 5;
+output(x)
 ```
 
-## Examples
-
-### Basic Usage
-
-```lift
-// Immutable - value never changes
-let pi = 3.14159;
-output(pi);
-
-// Mutable - value can change
-let var counter = 0;
-counter := counter + 1;
-output(counter);  // 1
-counter := counter + 1;
-output(counter);  // 2
+```
+15
 ```
 
-### With Type Annotations
+## Scope rules
 
-```lift
-let var score: Int = 0;
-score := score + 10;
-score := score + 5;
-output(score);  // 15
-```
-
-### Scope Rules
+A `let var` declared in an outer scope can be assigned from an inner block;
+the change persists. A closure or nested function, however, may not capture
+a `let var` at all: copy the value into a `let` first.
 
 ```lift
 let var outer = 1;
 {
-    output(outer);     // 1
-    outer := 2;        // Can modify outer scope mutable variable
-    output(outer);     // 2
-}
-output(outer);         // 2 - change persists
+    output(outer);
+    outer := 2;
+    output(outer)
+};
+output(outer)
 ```
 
-### With Collections
+```
+1
+2
+2
+```
+
+## With collections and structs
+
+Reassigning a mutable binding replaces the whole value. Collections have no
+in-place mutation methods, so this is the only way a list-typed variable
+changes:
 
 ```lift
 let var numbers = [1, 2, 3];
-output(len(numbers));   // 3
+output(len(numbers));
 numbers := [4, 5, 6, 7];
-output(len(numbers));   // 4
+output(len(numbers));
+
+type Point = struct(x: Int, y: Int);
+let var p = Point(x: 1, y: 2);
+p.x := 10;
+output(p)
 ```
 
-## Error Messages
+```
+3
+4
+Point { x: 10, y: 2 }
+```
 
-### Assigning to Immutable Variable
+## Error messages
+
+Assigning to an immutable binding:
 
 ```lift
 let x = 5;
-x := 10;
+x := 10
 ```
 
-**Error:** `Type check Error: Cannot assign to immutable variable 'x'. Use 'let var' to declare mutable variables.`
+```
+Type check Error: line 2, col 1: Cannot assign to immutable variable 'x'. Use 'let var' to declare mutable variables.
+```
 
-### Type Mismatch
+Assigning a value of the wrong type:
 
 ```lift
 let var x: Int = 5;
-x := 'hello';
+x := 'hello'
 ```
 
-**Error:** `Type check Error: Cannot assign Str to variable x of type Int`
+```
+Type check Error: line 2, col 6: cannot assign to 'x': expected Int, got Str
+```
 
-## Best Practices
+Assigning to a field through an immutable binding:
 
-1. **Default to immutable (`let`)**: Use `let` by default for all variables
-2. **Use `let var` only when needed**: Only use mutable variables when you actually need to reassign
-3. **Minimize mutation**: Prefer creating new values over mutating existing ones
-4. **Clear naming**: Use descriptive names for mutable variables (e.g., `counter`, `accumulator`)
+```lift
+type Point = struct(x: Int, y: Int);
+let p = Point(x: 1, y: 2);
+p.x := 3
+```
 
-## Design Rationale
+```
+Type check Error: line 3, col 1: Cannot assign to field of immutable struct. Use 'let var' to declare mutable structs.
+```
 
-- **Safety**: Immutability by default prevents accidental mutations
-- **Clarity**: Explicit `var` keyword makes mutation intent clear
-- **Compile-time checking**: Mutability errors caught during compilation, not runtime
-- **Expression-based**: Assignment is an expression returning `Unit`, consistent with language design
+Capturing a mutable binding in a closure:
 
-## Test Files
+```lift
+let var n = 0;
+function f(): Int { n + 1 };
+output(f())
+```
 
-- `tests/test_mutability.lt` - Comprehensive mutability examples
-- `tests/demo_let_vs_let_var.lt` - Comparison of let vs let var
-- `tests/test_assignment.lt` - Assignment expression tests
-- `tests/test_immutable_error.lt` - Immutability error demonstration
+```
+Type check Error: line 2, col 21: cannot capture mutable variable 'n' in a closure; copy it into an immutable `let` first
+```
+
+All of these exit with status 2.
+
+## Guidance
+
+1. Default to `let`; use `let var` only for values that are reassigned.
+2. Prefer building a new value over reassigning where the code stays clear.
+3. Name mutable bindings for what accumulates in them (`count`, `total`).
+
+The corpus programs that exercise these rules are listed in
+[`../tests/README.md`](../tests/README.md).
