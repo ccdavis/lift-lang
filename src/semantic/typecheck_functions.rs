@@ -19,7 +19,7 @@ pub(crate) fn call(
     fn_name: &str,
     index: &(usize, usize),
     args: &[KeywordArg],
-    span: &Span,
+    span: Span,
     symbols: &SymbolTable,
     scope: usize,
 ) -> Result<DataType, CompileError> {
@@ -40,11 +40,11 @@ pub(crate) fn call(
                     fn_params.len(),
                     args.len()
                 ),
-                *span,
+                span,
             ));
         }
         for (i, arg) in args.iter().enumerate() {
-            let arg_type = typecheck(&arg.value, symbols, scope).map_err(|e| e.or_span(*span))?;
+            let arg_type = typecheck(&arg.value, symbols, scope)?;
             let expected = &fn_params[i];
             if !matches!(expected, DataType::Unsolved) && !types_compatible(expected, &arg_type) {
                 return Err(CompileError::typecheck(
@@ -56,7 +56,7 @@ pub(crate) fn call(
                         expected,
                         arg_type
                     ),
-                    *span,
+                    arg.value.span(),
                 ));
             }
         }
@@ -72,7 +72,7 @@ pub(crate) fn call(
                 _ => {
                     return Err(CompileError::typecheck(
                         &format!("{fn_name} is not a function"),
-                        *span,
+                        span,
                     ))
                 }
             },
@@ -80,7 +80,7 @@ pub(crate) fn call(
             _ => {
                 return Err(CompileError::typecheck(
                     &format!("{fn_name} is not a function"),
-                    *span,
+                    span,
                 ))
             }
         };
@@ -98,12 +98,12 @@ pub(crate) fn call(
                     expected_arg_count,
                     args.len()
                 ),
-                *span,
+                span,
             ));
         }
 
         for (i, arg) in args.iter().enumerate() {
-            let arg_type = typecheck(&arg.value, symbols, scope).map_err(|e| e.or_span(*span))?;
+            let arg_type = typecheck(&arg.value, symbols, scope)?;
             let expected_type = &func.params[i].data_type;
             if !matches!(expected_type, DataType::Unsolved) {
                 // Resolve TypeRefs for proper compatibility checking
@@ -133,7 +133,7 @@ pub(crate) fn call(
                             "{} type mismatch: expected {:?}, got {:?}",
                             arg_num_display, expected_type, arg_type
                         ),
-                        *span,
+                        arg.value.span(),
                     ));
                 }
             }
@@ -143,7 +143,7 @@ pub(crate) fn call(
     } else {
         Err(CompileError::name(
             &format!("Undefined function: {fn_name}"),
-            *span,
+            span,
         ))
     }
 }
@@ -156,7 +156,7 @@ pub(crate) fn method_call(
     method_name: &str,
     fn_index: &(usize, usize),
     args: &[KeywordArg],
-    span: &Span,
+    span: Span,
     symbols: &SymbolTable,
     scope: usize,
 ) -> Result<DataType, CompileError> {
@@ -164,7 +164,7 @@ pub(crate) fn method_call(
         println!("DEBUG: typecheck MethodCall - receiver: {:?}", receiver);
     }
     // Type check the receiver
-    let receiver_type = typecheck(receiver, symbols, scope).map_err(|e| e.or_span(*span))?;
+    let receiver_type = typecheck(receiver, symbols, scope)?;
     if DEBUG {
         println!(
             "DEBUG: typecheck MethodCall - receiver_type: {:?}",
@@ -222,7 +222,7 @@ pub(crate) fn method_call(
                         "{} can only be called on List, got {:?}",
                         method_name, receiver_type
                     ),
-                    *span,
+                    receiver.span(),
                 )),
             },
             // List methods returning Bool
@@ -256,7 +256,7 @@ pub(crate) fn method_call(
                 _ => {
                     return Err(CompileError::typecheck(
                         &format!("{method_name} is not a method"),
-                        *span,
+                        span,
                     ))
                 }
             },
@@ -264,7 +264,7 @@ pub(crate) fn method_call(
             _ => {
                 return Err(CompileError::typecheck(
                     &format!("{method_name} is not a method"),
-                    *span,
+                    span,
                 ))
             }
         };
@@ -285,7 +285,7 @@ pub(crate) fn method_call(
                     expected_arg_count,
                     args.len()
                 ),
-                *span,
+                span,
             ));
         }
 
@@ -306,7 +306,7 @@ pub(crate) fn method_call(
                         "Method receiver type mismatch: expected {:?}, got {:?}",
                         self_param_type, receiver_type
                     ),
-                    *span,
+                    receiver.span(),
                 ));
             }
         }
@@ -314,7 +314,7 @@ pub(crate) fn method_call(
         // Check explicit argument types (skip first param which is self)
         let param_offset = if func.receiver_type.is_some() { 1 } else { 0 };
         for (i, arg) in args.iter().enumerate() {
-            let arg_type = typecheck(&arg.value, symbols, scope).map_err(|e| e.or_span(*span))?;
+            let arg_type = typecheck(&arg.value, symbols, scope)?;
             let expected_type = &func.params[i + param_offset].data_type;
 
             // Resolve TypeRefs for comparison
@@ -339,7 +339,7 @@ pub(crate) fn method_call(
                         expected_type,
                         arg_type
                     ),
-                    *span,
+                    arg.value.span(),
                 ));
             }
         }
@@ -348,7 +348,7 @@ pub(crate) fn method_call(
     } else {
         Err(CompileError::name(
             &format!("Unknown method: {method_name}"),
-            *span,
+            span,
         ))
     }
 }
@@ -372,7 +372,7 @@ pub(crate) fn lambda(
                 "Function body returns {body_type:?} but return type is {:?}",
                 func.return_type
             ),
-            (0, 0),
+            result_span(&func.body),
         ));
     }
 
@@ -382,6 +382,18 @@ pub(crate) fn lambda(
         params: func.params.iter().map(|p| p.data_type.clone()).collect(),
         return_type: Box::new(func.return_type.clone()),
     })
+}
+
+/// Where a "wrong return type" error points: the expression whose value the
+/// body yields — the last expression of a block — rather than the whole body.
+fn result_span(body: &Expr) -> Span {
+    match body {
+        Expr::Block { body: stmts, .. } => match stmts.last() {
+            Some(last) => result_span(last),
+            None => body.span(),
+        },
+        _ => body.span(),
+    }
 }
 
 /// `function f(...) { ... }` — checks the body; the definition itself has no

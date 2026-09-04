@@ -35,12 +35,13 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 cond,
                 then,
                 final_else,
+                ..
             } => {
                 Self::collect_variable_refs(cond, vars);
                 Self::collect_variable_refs(then, vars);
                 Self::collect_variable_refs(final_else, vars);
             }
-            Expr::While { cond, body } => {
+            Expr::While { cond, body, .. } => {
                 Self::collect_variable_refs(cond, vars);
                 Self::collect_variable_refs(body, vars);
             }
@@ -65,12 +66,12 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                     Self::collect_variable_refs(&a.value, vars);
                 }
             }
-            Expr::Output { data } => {
+            Expr::Output { data, .. } => {
                 for e in data {
                     Self::collect_variable_refs(e, vars);
                 }
             }
-            Expr::Len { expr } => Self::collect_variable_refs(expr, vars),
+            Expr::Len { expr, .. } => Self::collect_variable_refs(expr, vars),
             Expr::Index { expr, index, .. } => {
                 Self::collect_variable_refs(expr, vars);
                 Self::collect_variable_refs(index, vars);
@@ -118,12 +119,13 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 cond,
                 then,
                 final_else,
+                ..
             } => {
                 Self::collect_local_declarations(cond, locals);
                 Self::collect_local_declarations(then, locals);
                 Self::collect_local_declarations(final_else, locals);
             }
-            Expr::While { cond, body } => {
+            Expr::While { cond, body, .. } => {
                 Self::collect_local_declarations(cond, locals);
                 Self::collect_local_declarations(body, locals);
             }
@@ -150,12 +152,13 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 cond,
                 then,
                 final_else,
+                ..
             } => {
                 Self::collect_function_calls(cond, calls);
                 Self::collect_function_calls(then, calls);
                 Self::collect_function_calls(final_else, calls);
             }
-            Expr::While { cond, body } => {
+            Expr::While { cond, body, .. } => {
                 Self::collect_function_calls(cond, calls);
                 Self::collect_function_calls(body, calls);
             }
@@ -173,12 +176,12 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                     Self::collect_function_calls(&a.value, calls);
                 }
             }
-            Expr::Output { data } => {
+            Expr::Output { data, .. } => {
                 for e in data {
                     Self::collect_function_calls(e, calls);
                 }
             }
-            Expr::Len { expr } => Self::collect_function_calls(expr, calls),
+            Expr::Len { expr, .. } => Self::collect_function_calls(expr, calls),
             Expr::Index { expr, index, .. } => {
                 Self::collect_function_calls(expr, calls);
                 Self::collect_function_calls(index, calls);
@@ -272,12 +275,13 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 cond,
                 then,
                 final_else,
+                ..
             } => {
                 self.collect_function_definitions(cond, functions);
                 self.collect_function_definitions(then, functions);
                 self.collect_function_definitions(final_else, functions);
             }
-            Expr::While { cond, body } => {
+            Expr::While { cond, body, .. } => {
                 self.collect_function_definitions(cond, functions);
                 self.collect_function_definitions(body, functions);
             }
@@ -329,12 +333,13 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 cond,
                 then,
                 final_else,
+                ..
             } => {
                 self.collect_anonymous_lambdas(cond, lambdas, counter);
                 self.collect_anonymous_lambdas(then, lambdas, counter);
                 self.collect_anonymous_lambdas(final_else, lambdas, counter);
             }
-            Expr::While { cond, body } => {
+            Expr::While { cond, body, .. } => {
                 self.collect_anonymous_lambdas(cond, lambdas, counter);
                 self.collect_anonymous_lambdas(body, lambdas, counter);
             }
@@ -383,12 +388,12 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 self.collect_anonymous_lambdas(expr, lambdas, counter);
                 self.collect_anonymous_lambdas(value, lambdas, counter);
             }
-            Expr::Output { data } => {
+            Expr::Output { data, .. } => {
                 for e in data {
                     self.collect_anonymous_lambdas(e, lambdas, counter);
                 }
             }
-            Expr::Len { expr } => {
+            Expr::Len { expr, .. } => {
                 self.collect_anonymous_lambdas(expr, lambdas, counter);
             }
             _ => {} // Literals, variables, etc. don't contain lambdas
@@ -493,12 +498,13 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 cond,
                 then,
                 final_else,
+                ..
             } => {
                 Self::collect_heap_lets(cond, symbols, variables, builder, pointer_type);
                 Self::collect_heap_lets(then, symbols, variables, builder, pointer_type);
                 Self::collect_heap_lets(final_else, symbols, variables, builder, pointer_type);
             }
-            Expr::While { cond, body } => {
+            Expr::While { cond, body, .. } => {
                 Self::collect_heap_lets(cond, symbols, variables, builder, pointer_type);
                 Self::collect_heap_lets(body, symbols, variables, builder, pointer_type);
             }

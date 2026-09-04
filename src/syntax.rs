@@ -75,21 +75,54 @@ impl From<(usize, usize)> for Span {
 }
 
 impl Expr {
-    /// The source span this node carries, or [`Span::NONE`] for node kinds the
-    /// grammar records no location for. Enclosing statements use this to give
-    /// a location to errors raised inside span-less sub-expressions (see
-    /// `CompileError::or_span`).
+    /// A literal with no source location: for values the interpreter produces
+    /// at run time, and for ASTs built by hand in tests. Parsed literals get
+    /// their span from the grammar instead.
+    pub fn literal(value: LiteralData) -> Expr {
+        Expr::Literal {
+            value,
+            span: Span::NONE,
+        }
+    }
+
+    /// The source byte range this node was parsed from.
+    ///
+    /// Every syntactic node carries one. The exceptions are the runtime value
+    /// kinds (`Unit` and the `Runtime*` variants), which are produced by the
+    /// interpreter rather than the parser and so return [`Span::NONE`].
     pub fn span(&self) -> Span {
         match self {
-            Expr::Assign { span, .. }
+            Expr::Program { span, .. }
+            | Expr::Block { span, .. }
+            | Expr::Output { span, .. }
+            | Expr::Literal { span, .. }
+            | Expr::MapLiteral { span, .. }
+            | Expr::ListLiteral { span, .. }
+            | Expr::Range { span, .. }
+            | Expr::StructLiteral { span, .. }
+            | Expr::FieldAccess { span, .. }
+            | Expr::FieldAssign { span, .. }
+            | Expr::BinaryExpr { span, .. }
+            | Expr::UnaryExpr { span, .. }
+            | Expr::Assign { span, .. }
             | Expr::Variable { span, .. }
             | Expr::Call { span, .. }
             | Expr::MethodCall { span, .. }
             | Expr::DefineFunction { span, .. }
+            | Expr::Lambda { span, .. }
             | Expr::Let { span, .. }
             | Expr::DefineType { span, .. }
-            | Expr::Index { span, .. } => *span,
-            _ => Span::NONE,
+            | Expr::If { span, .. }
+            | Expr::Match { span, .. }
+            | Expr::While { span, .. }
+            | Expr::Return { span, .. }
+            | Expr::Index { span, .. }
+            | Expr::Len { span, .. } => *span,
+            Expr::Unit
+            | Expr::RuntimeData(_)
+            | Expr::RuntimeList { .. }
+            | Expr::RuntimeMap { .. }
+            | Expr::RuntimeStruct { .. } => Span::NONE,
         }
     }
 }
@@ -170,6 +203,7 @@ pub struct StructDef {
 pub struct KeywordArg {
     pub name: String,
     pub value: Expr,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -245,7 +279,7 @@ impl From<bool> for LiteralData {
 impl From<Expr> for LiteralData {
     fn from(data: Expr) -> LiteralData {
         match data {
-            Expr::Literal(l) => l,
+            Expr::Literal { value: l, .. } => l,
             _ => panic!("Can only extract LiteralData from Expr::LiteralData."),
         }
     }
@@ -382,7 +416,10 @@ impl BuiltinMethod {
         match self {
             // === String Methods ===
             BuiltinMethod::StrUpper => match receiver {
-                Expr::Literal(LiteralData::Str(ref s))
+                Expr::Literal {
+                    value: LiteralData::Str(ref s),
+                    ..
+                }
                 | Expr::RuntimeData(LiteralData::Str(ref s)) => {
                     let upper = s.trim_matches('\'').to_uppercase();
                     Ok(Expr::RuntimeData(LiteralData::Str(
@@ -393,7 +430,10 @@ impl BuiltinMethod {
             },
 
             BuiltinMethod::StrLower => match receiver {
-                Expr::Literal(LiteralData::Str(ref s))
+                Expr::Literal {
+                    value: LiteralData::Str(ref s),
+                    ..
+                }
                 | Expr::RuntimeData(LiteralData::Str(ref s)) => {
                     let lower = s.trim_matches('\'').to_lowercase();
                     Ok(Expr::RuntimeData(LiteralData::Str(
@@ -404,7 +444,10 @@ impl BuiltinMethod {
             },
 
             BuiltinMethod::StrSubstring => match receiver {
-                Expr::Literal(LiteralData::Str(ref s))
+                Expr::Literal {
+                    value: LiteralData::Str(ref s),
+                    ..
+                }
                 | Expr::RuntimeData(LiteralData::Str(ref s)) => {
                     if args.len() != 2 {
                         return Err("substring() requires exactly 2 arguments".into());
@@ -413,9 +456,15 @@ impl BuiltinMethod {
                     let str_content = s.trim_matches('\'');
                     let (start_idx, end_idx) = match (&args[0], &args[1]) {
                         (
-                            Expr::Literal(LiteralData::Int(start))
+                            Expr::Literal {
+                                value: LiteralData::Int(start),
+                                ..
+                            }
                             | Expr::RuntimeData(LiteralData::Int(start)),
-                            Expr::Literal(LiteralData::Int(end))
+                            Expr::Literal {
+                                value: LiteralData::Int(end),
+                                ..
+                            }
                             | Expr::RuntimeData(LiteralData::Int(end)),
                         ) => (*start, *end),
                         _ => return Err("substring() requires integer arguments".into()),
@@ -443,7 +492,10 @@ impl BuiltinMethod {
             },
 
             BuiltinMethod::StrContains => match receiver {
-                Expr::Literal(LiteralData::Str(ref s))
+                Expr::Literal {
+                    value: LiteralData::Str(ref s),
+                    ..
+                }
                 | Expr::RuntimeData(LiteralData::Str(ref s)) => {
                     if args.len() != 1 {
                         return Err("contains() requires exactly 1 argument".into());
@@ -451,7 +503,10 @@ impl BuiltinMethod {
 
                     let str_content = s.trim_matches('\'');
                     match &args[0] {
-                        Expr::Literal(LiteralData::Str(ref needle))
+                        Expr::Literal {
+                            value: LiteralData::Str(ref needle),
+                            ..
+                        }
                         | Expr::RuntimeData(LiteralData::Str(ref needle)) => {
                             let needle_content = needle.trim_matches('\'');
                             let contains = str_content.contains(needle_content);
@@ -464,7 +519,10 @@ impl BuiltinMethod {
             },
 
             BuiltinMethod::StrTrim => match receiver {
-                Expr::Literal(LiteralData::Str(ref s))
+                Expr::Literal {
+                    value: LiteralData::Str(ref s),
+                    ..
+                }
                 | Expr::RuntimeData(LiteralData::Str(ref s)) => {
                     let trimmed = s.trim_matches('\'').trim();
                     Ok(Expr::RuntimeData(LiteralData::Str(
@@ -475,7 +533,10 @@ impl BuiltinMethod {
             },
 
             BuiltinMethod::StrSplit => match receiver {
-                Expr::Literal(LiteralData::Str(ref s))
+                Expr::Literal {
+                    value: LiteralData::Str(ref s),
+                    ..
+                }
                 | Expr::RuntimeData(LiteralData::Str(ref s)) => {
                     if args.len() != 1 {
                         return Err("split() requires exactly 1 argument".into());
@@ -483,7 +544,10 @@ impl BuiltinMethod {
 
                     let str_content = s.trim_matches('\'');
                     match &args[0] {
-                        Expr::Literal(LiteralData::Str(ref delim))
+                        Expr::Literal {
+                            value: LiteralData::Str(ref delim),
+                            ..
+                        }
                         | Expr::RuntimeData(LiteralData::Str(ref delim)) => {
                             let delim_content = delim.trim_matches('\'');
                             let parts: Vec<Expr> = str_content
@@ -506,7 +570,10 @@ impl BuiltinMethod {
             },
 
             BuiltinMethod::StrReplace => match receiver {
-                Expr::Literal(LiteralData::Str(ref s))
+                Expr::Literal {
+                    value: LiteralData::Str(ref s),
+                    ..
+                }
                 | Expr::RuntimeData(LiteralData::Str(ref s)) => {
                     if args.len() != 2 {
                         return Err("replace() requires exactly 2 arguments".into());
@@ -515,9 +582,15 @@ impl BuiltinMethod {
                     let str_content = s.trim_matches('\'');
                     match (&args[0], &args[1]) {
                         (
-                            Expr::Literal(LiteralData::Str(ref old))
+                            Expr::Literal {
+                                value: LiteralData::Str(ref old),
+                                ..
+                            }
                             | Expr::RuntimeData(LiteralData::Str(ref old)),
-                            Expr::Literal(LiteralData::Str(ref new))
+                            Expr::Literal {
+                                value: LiteralData::Str(ref new),
+                                ..
+                            }
                             | Expr::RuntimeData(LiteralData::Str(ref new)),
                         ) => {
                             let old_content = old.trim_matches('\'');
@@ -534,7 +607,10 @@ impl BuiltinMethod {
             },
 
             BuiltinMethod::StrStartsWith => match receiver {
-                Expr::Literal(LiteralData::Str(ref s))
+                Expr::Literal {
+                    value: LiteralData::Str(ref s),
+                    ..
+                }
                 | Expr::RuntimeData(LiteralData::Str(ref s)) => {
                     if args.len() != 1 {
                         return Err("starts_with() requires exactly 1 argument".into());
@@ -542,7 +618,10 @@ impl BuiltinMethod {
 
                     let str_content = s.trim_matches('\'');
                     match &args[0] {
-                        Expr::Literal(LiteralData::Str(ref prefix))
+                        Expr::Literal {
+                            value: LiteralData::Str(ref prefix),
+                            ..
+                        }
                         | Expr::RuntimeData(LiteralData::Str(ref prefix)) => {
                             let prefix_content = prefix.trim_matches('\'');
                             let starts = str_content.starts_with(prefix_content);
@@ -555,7 +634,10 @@ impl BuiltinMethod {
             },
 
             BuiltinMethod::StrEndsWith => match receiver {
-                Expr::Literal(LiteralData::Str(ref s))
+                Expr::Literal {
+                    value: LiteralData::Str(ref s),
+                    ..
+                }
                 | Expr::RuntimeData(LiteralData::Str(ref s)) => {
                     if args.len() != 1 {
                         return Err("ends_with() requires exactly 1 argument".into());
@@ -563,7 +645,10 @@ impl BuiltinMethod {
 
                     let str_content = s.trim_matches('\'');
                     match &args[0] {
-                        Expr::Literal(LiteralData::Str(ref suffix))
+                        Expr::Literal {
+                            value: LiteralData::Str(ref suffix),
+                            ..
+                        }
                         | Expr::RuntimeData(LiteralData::Str(ref suffix)) => {
                             let suffix_content = suffix.trim_matches('\'');
                             let ends = str_content.ends_with(suffix_content);
@@ -576,7 +661,10 @@ impl BuiltinMethod {
             },
 
             BuiltinMethod::StrIsEmpty => match receiver {
-                Expr::Literal(LiteralData::Str(ref s))
+                Expr::Literal {
+                    value: LiteralData::Str(ref s),
+                    ..
+                }
                 | Expr::RuntimeData(LiteralData::Str(ref s)) => {
                     let str_content = s.trim_matches('\'');
                     Ok(Expr::RuntimeData(LiteralData::Bool(str_content.is_empty())))
@@ -616,8 +704,8 @@ impl BuiltinMethod {
                     let item_to_find = &args[0];
                     let found = data.iter().any(|elem| match (elem, item_to_find) {
                         (
-                            Expr::Literal(a) | Expr::RuntimeData(a),
-                            Expr::Literal(b) | Expr::RuntimeData(b),
+                            Expr::Literal { value: a, .. } | Expr::RuntimeData(a),
+                            Expr::Literal { value: b, .. } | Expr::RuntimeData(b),
                         ) => a == b,
                         _ => false,
                     });
@@ -637,9 +725,15 @@ impl BuiltinMethod {
 
                     let (start_idx, end_idx) = match (&args[0], &args[1]) {
                         (
-                            Expr::Literal(LiteralData::Int(start))
+                            Expr::Literal {
+                                value: LiteralData::Int(start),
+                                ..
+                            }
                             | Expr::RuntimeData(LiteralData::Int(start)),
-                            Expr::Literal(LiteralData::Int(end))
+                            Expr::Literal {
+                                value: LiteralData::Int(end),
+                                ..
+                            }
                             | Expr::RuntimeData(LiteralData::Int(end)),
                         ) => (*start, *end),
                         _ => return Err("slice() requires integer arguments".into()),
@@ -689,14 +783,20 @@ impl BuiltinMethod {
                     }
 
                     match &args[0] {
-                        Expr::Literal(LiteralData::Str(ref sep))
+                        Expr::Literal {
+                            value: LiteralData::Str(ref sep),
+                            ..
+                        }
                         | Expr::RuntimeData(LiteralData::Str(ref sep)) => {
                             let sep_content = sep.trim_matches('\'');
 
                             let strings: Result<Vec<String>, Box<dyn Error>> = data
                                 .iter()
                                 .map(|elem| match elem {
-                                    Expr::Literal(LiteralData::Str(s))
+                                    Expr::Literal {
+                                        value: LiteralData::Str(s),
+                                        ..
+                                    }
                                     | Expr::RuntimeData(LiteralData::Str(s)) => {
                                         Ok(s.trim_matches('\'').to_string())
                                     }
@@ -806,11 +906,20 @@ impl BuiltinMethod {
                     }
 
                     let key_data = match &args[0] {
-                        Expr::Literal(LiteralData::Int(i))
+                        Expr::Literal {
+                            value: LiteralData::Int(i),
+                            ..
+                        }
                         | Expr::RuntimeData(LiteralData::Int(i)) => KeyData::Int(*i),
-                        Expr::Literal(LiteralData::Str(s))
+                        Expr::Literal {
+                            value: LiteralData::Str(s),
+                            ..
+                        }
                         | Expr::RuntimeData(LiteralData::Str(s)) => KeyData::Str(s.clone()),
-                        Expr::Literal(LiteralData::Bool(b))
+                        Expr::Literal {
+                            value: LiteralData::Bool(b),
+                            ..
+                        }
                         | Expr::RuntimeData(LiteralData::Bool(b)) => KeyData::Bool(*b),
                         _ => return Err("contains_key() key must be Int, Str, or Bool".into()),
                     };
@@ -845,28 +954,40 @@ pub enum Expr {
     Program {
         body: Vec<Expr>,
         environment: usize,
+        span: Span,
     },
     Block {
         body: Vec<Expr>,
         environment: usize,
+        span: Span,
     },
     Output {
         data: Vec<Expr>,
+        span: Span,
     },
 
     // Parsed out from the source file; the structure will resemble the source code
     // and is easily scanned and type checked.
-    Literal(LiteralData),
+    Literal {
+        value: LiteralData,
+        span: Span,
+    },
     MapLiteral {
         key_type: DataType,
         value_type: DataType,
         data: Vec<(KeyData, Expr)>,
+        span: Span,
     },
     ListLiteral {
         data_type: DataType,
         data: Vec<Expr>,
+        span: Span,
     },
-    Range(LiteralData, LiteralData),
+    Range {
+        start: LiteralData,
+        end: LiteralData,
+        span: Span,
+    },
 
     // Special case for values accessed and changed during runtime in the interpreter; we
     // may wish to change the hashtable for Map or expand how data is physically represented
@@ -884,6 +1005,7 @@ pub enum Expr {
     StructLiteral {
         type_name: String,
         fields: Vec<(String, Expr)>, // field_name -> value expression
+        span: Span,
     },
     RuntimeStruct {
         type_name: String,
@@ -892,22 +1014,26 @@ pub enum Expr {
     FieldAccess {
         expr: Box<Expr>,
         field_name: String,
+        span: Span,
     },
     FieldAssign {
         expr: Box<Expr>,
         field_name: String,
         value: Box<Expr>,
         index: (usize, usize),
+        span: Span,
     },
 
     BinaryExpr {
         left: Box<Expr>,
         op: Operator,
         right: Box<Expr>,
+        span: Span,
     },
     UnaryExpr {
         op: Operator,
         expr: Box<Expr>,
+        span: Span,
     },
     Assign {
         name: String,
@@ -942,6 +1068,7 @@ pub enum Expr {
     Lambda {
         value: Function,
         environment: usize,
+        span: Span,
     },
     Let {
         var_name: String,
@@ -961,16 +1088,25 @@ pub enum Expr {
         cond: Box<Expr>,
         then: Box<Expr>,
         final_else: Box<Expr>,
+        span: Span,
     },
     Match {
         cond: Box<Expr>,
         against: Vec<(Expr, Expr)>,
+        span: Span,
     },
     While {
         cond: Box<Expr>,
         body: Box<Expr>,
+        span: Span,
     },
-    Return(Box<Expr>),
+    Return {
+        expr: Box<Expr>,
+        span: Span,
+    },
+    /// The absence of a value. Never parsed (it is synthesized for a missing
+    /// `else`, an empty body, and as the result of statements), so it carries
+    /// no span.
     Unit,
     Index {
         expr: Box<Expr>,
@@ -979,18 +1115,21 @@ pub enum Expr {
     },
     Len {
         expr: Box<Expr>,
+        span: Span,
     },
 }
 impl std::fmt::Display for Expr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Expr::Literal(d) => {
+            Expr::Literal { value: d, .. } => {
                 write!(f, "{}", d)
             }
             Expr::RuntimeData(d) => {
                 write!(f, "{}", d)
             }
-            Expr::ListLiteral { data_type, data } => {
+            Expr::ListLiteral {
+                data_type, data, ..
+            } => {
                 let printed_items = data
                     .iter()
                     .map(|i| i.to_string())
@@ -1012,6 +1151,7 @@ impl std::fmt::Display for Expr {
                 key_type,
                 value_type,
                 data,
+                ..
             } => {
                 let printed_pairs = data
                     .iter()
@@ -1030,7 +1170,9 @@ impl std::fmt::Display for Expr {
                 pairs.sort(); // For consistent output
                 write!(f, "{{{}}}", pairs.join(","))
             }
-            Expr::StructLiteral { type_name, fields } => {
+            Expr::StructLiteral {
+                type_name, fields, ..
+            } => {
                 write!(f, "{} {{ ", type_name)?;
                 for (i, (name, value)) in fields.iter().enumerate() {
                     if i > 0 {
@@ -1052,7 +1194,9 @@ impl std::fmt::Display for Expr {
                 }
                 write!(f, " }}")
             }
-            Expr::FieldAccess { expr, field_name } => {
+            Expr::FieldAccess {
+                expr, field_name, ..
+            } => {
                 write!(f, "{}.{}", expr, field_name)
             }
             Expr::FieldAssign {
@@ -1063,13 +1207,13 @@ impl std::fmt::Display for Expr {
             } => {
                 write!(f, "{}.{} := {}", expr, field_name, value)
             }
-            Expr::Range(start, end) => {
+            Expr::Range { start, end, .. } => {
                 write!(f, "{}..{}", start, end)
             }
             Expr::Index { expr, index, .. } => {
                 write!(f, "{}[{}]", expr, index)
             }
-            Expr::Len { expr } => {
+            Expr::Len { expr, .. } => {
                 write!(f, "len({})", expr)
             }
             Expr::MethodCall {
@@ -1098,10 +1242,11 @@ impl Expr {
     // important.
     pub fn copy_to_runtime_data(&self) -> Expr {
         match self {
-            Expr::Literal(value) => Expr::RuntimeData(value.clone()),
+            Expr::Literal { value, .. } => Expr::RuntimeData(value.clone()),
             Expr::ListLiteral {
                 ref data_type,
                 ref data,
+                ..
             } => {
                 let upgraded_items = data
                     .iter()
@@ -1116,6 +1261,7 @@ impl Expr {
                 key_type,
                 value_type,
                 data,
+                ..
             } => {
                 let upgraded_values = data
                     .iter()
@@ -1133,7 +1279,7 @@ impl Expr {
     }
 
     pub fn has_value(&self, value: &LiteralData) -> bool {
-        if let (Expr::Literal(l), r) = (self, value) {
+        if let (Expr::Literal { value: l, .. }, r) = (self, value) {
             l == r
         } else {
             false
@@ -1143,7 +1289,7 @@ impl Expr {
     pub fn is_data(&self) -> bool {
         matches!(
             self,
-            Expr::Literal(_) | Expr::MapLiteral { .. } | Expr::ListLiteral { .. }
+            Expr::Literal { value: _, .. } | Expr::MapLiteral { .. } | Expr::ListLiteral { .. }
         )
     }
 
@@ -1152,35 +1298,40 @@ impl Expr {
             left: Box::new(l),
             right: Box::new(r),
             op: Operator::Eq,
+            span: Span::NONE,
         }
     }
-    pub fn add(l: Expr, r: Expr) -> Expr {
+    pub fn add(l: Expr, r: Expr, span: Span) -> Expr {
         Expr::BinaryExpr {
             left: Box::new(l),
             right: Box::new(r),
             op: Operator::Add,
+            span,
         }
     }
 
-    pub fn sub(l: Expr, r: Expr) -> Expr {
+    pub fn sub(l: Expr, r: Expr, span: Span) -> Expr {
         Expr::BinaryExpr {
             left: Box::new(l),
             right: Box::new(r),
             op: Operator::Sub,
+            span,
         }
     }
-    pub fn mul(l: Expr, r: Expr) -> Expr {
+    pub fn mul(l: Expr, r: Expr, span: Span) -> Expr {
         Expr::BinaryExpr {
             left: Box::new(l),
             right: Box::new(r),
             op: Operator::Mul,
+            span,
         }
     }
-    pub fn div(l: Expr, r: Expr) -> Expr {
+    pub fn div(l: Expr, r: Expr, span: Span) -> Expr {
         Expr::BinaryExpr {
             left: Box::new(l),
             right: Box::new(r),
             op: Operator::Div,
+            span,
         }
     }
 }
@@ -1285,7 +1436,7 @@ mod span_tests {
         let lit_a = Expr::Let {
             var_name: "x".to_string(),
             data_type: crate::syntax::DataType::Int,
-            value: Box::new(Expr::Literal(LiteralData::Int(1))),
+            value: Box::new(Expr::literal(LiteralData::Int(1))),
             index: (0, 0),
             mutable: false,
             span: Span(0, 9),
@@ -1293,7 +1444,7 @@ mod span_tests {
         let lit_b = Expr::Let {
             var_name: "x".to_string(),
             data_type: crate::syntax::DataType::Int,
-            value: Box::new(Expr::Literal(LiteralData::Int(1))),
+            value: Box::new(Expr::literal(LiteralData::Int(1))),
             index: (0, 0),
             mutable: false,
             span: Span::NONE,

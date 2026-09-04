@@ -182,15 +182,14 @@ mod tests {
     }
 
     #[test]
-    fn type_mismatch_points_at_the_let() {
+    fn annotation_mismatch_points_at_the_value() {
         let src = "let z: Int = true;\noutput(z)";
         let d = diags(src);
         let mismatch = d
             .iter()
             .find(|d| d.message.contains("mismatch"))
             .expect("expected a type-mismatch diagnostic");
-        // Span covers the whole `let` statement.
-        assert_eq!(covered(src, mismatch), "let z: Int = true");
+        assert_eq!(covered(src, mismatch), "true");
     }
 
     #[test]
@@ -204,46 +203,74 @@ mod tests {
         assert_eq!(covered(src, err), "x := 2");
     }
 
-    /// `1 + 'a'` is a `BinaryExpr`, which carries no span of its own. The
-    /// diagnostic must land on the `let` that contains it, not at 0:0.
+    /// Operators carry their own span, so a bad operation is squiggled exactly.
     #[test]
-    fn expression_error_falls_back_to_enclosing_let() {
+    fn binary_op_mismatch_points_at_the_operation() {
         let src = "let ok = 1;\nlet bad: Int = 1 + 'a';\noutput(ok)";
         let d = diags(src);
         let err = d
             .iter()
             .find(|d| d.message.contains("mismatch"))
             .expect("expected a type-mismatch diagnostic");
-        assert_eq!(covered(src, err), "let bad: Int = 1 + 'a'");
+        assert_eq!(covered(src, err), "1 + 'a'");
     }
 
-    /// An error in a function body with no closer location of its own lands
-    /// on the function header.
     #[test]
-    fn error_inside_function_body_falls_back_to_the_function() {
+    fn error_inside_function_body_points_at_the_expression() {
         let src = "let x = 1;\nfunction f(): Int { 1 + 'a' };\noutput(x)";
         let d = diags(src);
         let err = d
             .iter()
             .find(|d| d.message.contains("mismatch"))
             .expect("expected a type-mismatch diagnostic");
-        assert_eq!(covered(src, err), "function f");
+        assert_eq!(covered(src, err), "1 + 'a'");
     }
 
-    /// A call-argument error lands on the call, since arguments are not
-    /// spanned individually.
     #[test]
-    fn call_argument_error_falls_back_to_the_call() {
-        let src = "function f(n: Int): Int { n };\nlet y = f(n: 1 + 'a');\noutput(y)";
+    fn call_argument_mismatch_points_at_the_argument() {
+        let src = "function f(n: Int): Int { n };\nlet y = f(n: 'a');\noutput(y)";
         let d = diags(src);
         let err = d
             .iter()
             .find(|d| d.message.contains("mismatch"))
             .expect("expected a type-mismatch diagnostic");
-        assert_eq!(covered(src, err), "f(n: 1 + 'a')");
+        assert_eq!(covered(src, err), "'a'");
     }
 
-    /// Symbol-table errors (raised with no location) are placed at the
+    #[test]
+    fn if_condition_error_points_at_the_condition() {
+        let src = "let x = if 1 { 2 } else { 3 };\noutput(x)";
+        let d = diags(src);
+        let err = d
+            .iter()
+            .find(|d| d.message.contains("condition"))
+            .expect("expected an if-condition diagnostic");
+        assert_eq!(covered(src, err), "1");
+    }
+
+    #[test]
+    fn list_element_mismatch_points_at_the_element() {
+        let src = "let l = [1, 2, 'three'];\noutput(l)";
+        let d = diags(src);
+        let err = d
+            .iter()
+            .find(|d| d.message.contains("compatible"))
+            .expect("expected a list-element diagnostic");
+        assert_eq!(covered(src, err), "'three'");
+    }
+
+    #[test]
+    fn return_type_mismatch_points_at_the_tail_expression() {
+        let src = "function f(): Int {\n    let a = 1;\n    'nope'\n};\noutput(f())";
+        let d = diags(src);
+        let err = d
+            .iter()
+            .find(|d| d.message.contains("return type"))
+            .expect("expected a return-type diagnostic");
+        assert_eq!(covered(src, err), "'nope'");
+    }
+
+    /// Symbol-table errors have no node of their own; they are placed at the
     /// statement that triggered them.
     #[test]
     fn duplicate_definition_points_at_the_second_let() {
@@ -254,5 +281,25 @@ mod tests {
             .find(|d| d.message.contains("already defined"))
             .expect("expected a duplicate-definition diagnostic");
         assert_eq!(covered(src, err), "let x = 2");
+    }
+
+    #[test]
+    fn unknown_type_points_at_the_let() {
+        let src = "let x: Nope = 1;\noutput(x)";
+        let d = diags(src);
+        let err = d
+            .iter()
+            .find(|d| d.message.contains("Unknown type"))
+            .expect("expected an unknown-type diagnostic");
+        assert_eq!(covered(src, err), "let x: Nope = 1");
+    }
+
+    /// A float map key used to panic inside the parser (and would have taken
+    /// the server down); it is a parse error now.
+    #[test]
+    fn float_map_key_is_a_parse_error() {
+        let d = diags("let m = #{1.5: 'a'};\noutput(m)");
+        assert_eq!(d.len(), 1);
+        assert!(d[0].message.contains("Float keys"), "got: {}", d[0].message);
     }
 }

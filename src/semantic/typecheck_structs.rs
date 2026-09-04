@@ -10,20 +10,21 @@
 use super::typecheck::typecheck;
 use super::{resolve_type, types_compatible, CompileError};
 use crate::symboltable::SymbolTable;
-use crate::syntax::{DataType, Expr};
+use crate::syntax::{DataType, Expr, Span};
 
 /// `Point(x: 1, y: 2)` — every declared field must be supplied exactly once
 /// with a compatible type, and no undeclared fields may appear.
 pub(crate) fn struct_literal(
     type_name: &str,
     fields: &[(String, Expr)],
+    span: Span,
     symbols: &SymbolTable,
     scope: usize,
 ) -> Result<DataType, CompileError> {
     // Look up the struct type definition
-    let struct_def = symbols.lookup_type(type_name, scope).ok_or_else(|| {
-        CompileError::name(&format!("Unknown struct type: {}", type_name), (0, 0))
-    })?;
+    let struct_def = symbols
+        .lookup_type(type_name, scope)
+        .ok_or_else(|| CompileError::name(&format!("Unknown struct type: {}", type_name), span))?;
 
     // Extract field definitions from the struct type
     let expected_fields = match struct_def {
@@ -31,7 +32,7 @@ pub(crate) fn struct_literal(
         _ => {
             return Err(CompileError::typecheck(
                 &format!("{} is not a struct type", type_name),
-                (0, 0),
+                span,
             ))
         }
     };
@@ -67,13 +68,13 @@ pub(crate) fn struct_literal(
                         "Field '{}' in struct '{}' has wrong type: expected {:?}, got {:?}",
                         field_name, type_name, expected_type, actual_type
                     ),
-                    (0, 0),
+                    field_value.span(),
                 ));
             }
         } else {
             return Err(CompileError::typecheck(
                 &format!("Struct '{}' has no field named '{}'", type_name, field_name),
-                (0, 0),
+                field_value.span(),
             ));
         }
     }
@@ -86,7 +87,7 @@ pub(crate) fn struct_literal(
                 "Struct '{}' is missing required fields: {:?}",
                 type_name, missing_fields
             ),
-            (0, 0),
+            span,
         ));
     }
 
@@ -104,6 +105,7 @@ pub(crate) fn runtime_struct(type_name: &str) -> Result<DataType, CompileError> 
 pub(crate) fn field_access(
     expr: &Expr,
     field_name: &str,
+    span: Span,
     symbols: &SymbolTable,
     scope: usize,
 ) -> Result<DataType, CompileError> {
@@ -126,10 +128,7 @@ pub(crate) fn field_access(
                 .find(|p| p.name == *field_name)
                 .map(|p| p.data_type.clone())
                 .ok_or_else(|| {
-                    CompileError::typecheck(
-                        &format!("Struct has no field '{}'", field_name),
-                        (0, 0),
-                    )
+                    CompileError::typecheck(&format!("Struct has no field '{}'", field_name), span)
                 })
         }
         _ => Err(CompileError::typecheck(
@@ -137,7 +136,7 @@ pub(crate) fn field_access(
                 "Cannot access field '{}' on non-struct type {:?}",
                 field_name, expr_type
             ),
-            (0, 0),
+            span,
         )),
     }
 }
@@ -149,6 +148,7 @@ pub(crate) fn field_assign(
     field_name: &str,
     value: &Expr,
     index: &(usize, usize),
+    span: Span,
     symbols: &SymbolTable,
     scope: usize,
 ) -> Result<DataType, CompileError> {
@@ -156,7 +156,7 @@ pub(crate) fn field_assign(
     if !symbols.is_mutable(index) {
         return Err(CompileError::typecheck(
             "Cannot assign to field of immutable struct. Use 'let var' to declare mutable structs.",
-            (0, 0),
+            span,
         ));
     }
 
@@ -178,7 +178,7 @@ pub(crate) fn field_assign(
             .find(|p| p.name == *field_name)
             .map(|p| p.data_type.clone())
             .ok_or_else(|| {
-                CompileError::typecheck(&format!("Struct has no field '{}'", field_name), (0, 0))
+                CompileError::typecheck(&format!("Struct has no field '{}'", field_name), span)
             })?,
         _ => {
             return Err(CompileError::typecheck(
@@ -186,7 +186,7 @@ pub(crate) fn field_assign(
                     "Cannot assign to field '{}' on non-struct type {:?}",
                     field_name, struct_type
                 ),
-                (0, 0),
+                span,
             ))
         }
     };
@@ -212,7 +212,7 @@ pub(crate) fn field_assign(
                 "Cannot assign {:?} to field '{}' of type {:?}",
                 value_type, field_name, field_type
             ),
-            (0, 0),
+            value.span(),
         ));
     }
 

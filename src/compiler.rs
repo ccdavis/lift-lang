@@ -219,12 +219,12 @@ impl Default for JITCompiler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syntax::{LiteralData, Operator};
+    use crate::syntax::{LiteralData, Operator, Span};
 
     #[test]
     fn test_compile_simple_literal() {
         let mut compiler = JITCompiler::new().unwrap();
-        let expr = Expr::Literal(LiteralData::Int(42));
+        let expr = Expr::literal(LiteralData::Int(42));
         let mut symbols = SymbolTable::new();
 
         // Prepare the expression
@@ -240,9 +240,10 @@ mod tests {
         let mut compiler = JITCompiler::new().unwrap();
 
         let expr = Expr::BinaryExpr {
-            left: Box::new(Expr::Literal(LiteralData::Int(10))),
+            left: Box::new(Expr::literal(LiteralData::Int(10))),
             op: Operator::Add,
-            right: Box::new(Expr::Literal(LiteralData::Int(32))),
+            right: Box::new(Expr::literal(LiteralData::Int(32))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -260,12 +261,14 @@ mod tests {
         // (10 + 5) * 2 = 30
         let expr = Expr::BinaryExpr {
             left: Box::new(Expr::BinaryExpr {
-                left: Box::new(Expr::Literal(LiteralData::Int(10))),
+                left: Box::new(Expr::literal(LiteralData::Int(10))),
                 op: Operator::Add,
-                right: Box::new(Expr::Literal(LiteralData::Int(5))),
+                right: Box::new(Expr::literal(LiteralData::Int(5))),
+                span: Span::NONE,
             }),
             op: Operator::Mul,
-            right: Box::new(Expr::Literal(LiteralData::Int(2))),
+            right: Box::new(Expr::literal(LiteralData::Int(2))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -281,9 +284,10 @@ mod tests {
         let mut compiler = JITCompiler::new().unwrap();
 
         let expr = Expr::If {
-            cond: Box::new(Expr::Literal(LiteralData::Bool(true))),
-            then: Box::new(Expr::Literal(LiteralData::Int(100))),
-            final_else: Box::new(Expr::Literal(LiteralData::Int(200))),
+            cond: Box::new(Expr::literal(LiteralData::Bool(true))),
+            then: Box::new(Expr::literal(LiteralData::Int(100))),
+            final_else: Box::new(Expr::literal(LiteralData::Int(200))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -299,9 +303,10 @@ mod tests {
         let mut compiler = JITCompiler::new().unwrap();
 
         let expr = Expr::If {
-            cond: Box::new(Expr::Literal(LiteralData::Bool(false))),
-            then: Box::new(Expr::Literal(LiteralData::Int(100))),
-            final_else: Box::new(Expr::Literal(LiteralData::Int(200))),
+            cond: Box::new(Expr::literal(LiteralData::Bool(false))),
+            then: Box::new(Expr::literal(LiteralData::Int(100))),
+            final_else: Box::new(Expr::literal(LiteralData::Int(200))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -318,12 +323,14 @@ mod tests {
 
         let expr = Expr::If {
             cond: Box::new(Expr::BinaryExpr {
-                left: Box::new(Expr::Literal(LiteralData::Int(5))),
+                left: Box::new(Expr::literal(LiteralData::Int(5))),
                 op: Operator::Gt,
-                right: Box::new(Expr::Literal(LiteralData::Int(3))),
+                right: Box::new(Expr::literal(LiteralData::Int(3))),
+                span: Span::NONE,
             }),
-            then: Box::new(Expr::Literal(LiteralData::Int(42))),
-            final_else: Box::new(Expr::Literal(LiteralData::Int(0))),
+            then: Box::new(Expr::literal(LiteralData::Int(42))),
+            final_else: Box::new(Expr::literal(LiteralData::Int(0))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -339,9 +346,10 @@ mod tests {
         let mut compiler = JITCompiler::new().unwrap();
 
         let expr = Expr::BinaryExpr {
-            left: Box::new(Expr::Literal(LiteralData::Int(10))),
+            left: Box::new(Expr::literal(LiteralData::Int(10))),
             op: Operator::Gt,
-            right: Box::new(Expr::Literal(LiteralData::Int(5))),
+            right: Box::new(Expr::literal(LiteralData::Int(5))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -363,17 +371,18 @@ mod tests {
                     var_name: "x".to_string(),
                     index: (0, 0),
                     data_type: crate::syntax::DataType::Int,
-                    value: Box::new(Expr::Literal(LiteralData::Int(42))),
+                    value: Box::new(Expr::literal(LiteralData::Int(42))),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Variable {
                     name: "x".to_string(),
                     index: (0, 0),
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -395,33 +404,35 @@ mod tests {
                     var_name: "x".to_string(),
                     index: (0, 0),
                     data_type: crate::syntax::DataType::Int,
-                    value: Box::new(Expr::Literal(LiteralData::Int(10))),
+                    value: Box::new(Expr::literal(LiteralData::Int(10))),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Let {
                     var_name: "y".to_string(),
                     index: (0, 0),
                     data_type: crate::syntax::DataType::Int,
-                    value: Box::new(Expr::Literal(LiteralData::Int(20))),
+                    value: Box::new(Expr::literal(LiteralData::Int(20))),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::BinaryExpr {
                     left: Box::new(Expr::Variable {
                         name: "x".to_string(),
                         index: (0, 0),
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }),
                     op: Operator::Add,
                     right: Box::new(Expr::Variable {
                         name: "y".to_string(),
                         index: (0, 0),
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }),
+                    span: Span::NONE,
                 },
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -443,23 +454,24 @@ mod tests {
                     var_name: "x".to_string(),
                     index: (0, 0),
                     data_type: crate::syntax::DataType::Int,
-                    value: Box::new(Expr::Literal(LiteralData::Int(5))),
+                    value: Box::new(Expr::literal(LiteralData::Int(5))),
                     mutable: true,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Assign {
                     name: "x".to_string(),
-                    value: Box::new(Expr::Literal(LiteralData::Int(10))),
+                    value: Box::new(Expr::literal(LiteralData::Int(10))),
                     index: (0, 0),
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Variable {
                     name: "x".to_string(),
                     index: (0, 0),
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -481,25 +493,28 @@ mod tests {
                     var_name: "x".to_string(),
                     index: (0, 0),
                     data_type: crate::syntax::DataType::Int,
-                    value: Box::new(Expr::Literal(LiteralData::Int(5))),
+                    value: Box::new(Expr::literal(LiteralData::Int(5))),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::If {
                     cond: Box::new(Expr::BinaryExpr {
                         left: Box::new(Expr::Variable {
                             name: "x".to_string(),
                             index: (0, 0),
-                            span: crate::syntax::Span::NONE,
+                            span: Span::NONE,
                         }),
                         op: Operator::Gt,
-                        right: Box::new(Expr::Literal(LiteralData::Int(3))),
+                        right: Box::new(Expr::literal(LiteralData::Int(3))),
+                        span: Span::NONE,
                     }),
-                    then: Box::new(Expr::Literal(LiteralData::Int(100))),
-                    final_else: Box::new(Expr::Literal(LiteralData::Int(200))),
+                    then: Box::new(Expr::literal(LiteralData::Int(100))),
+                    final_else: Box::new(Expr::literal(LiteralData::Int(200))),
+                    span: Span::NONE,
                 },
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -518,11 +533,13 @@ mod tests {
         let expr = Expr::Block {
             body: vec![
                 Expr::Output {
-                    data: vec![Expr::Literal(LiteralData::Int(42))],
+                    data: vec![Expr::literal(LiteralData::Int(42))],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -541,14 +558,17 @@ mod tests {
         let expr = Expr::Block {
             body: vec![
                 Expr::Output {
-                    data: vec![Expr::Literal(LiteralData::Bool(true))],
+                    data: vec![Expr::literal(LiteralData::Bool(true))],
+                    span: Span::NONE,
                 },
                 Expr::Output {
-                    data: vec![Expr::Literal(LiteralData::Bool(false))],
+                    data: vec![Expr::literal(LiteralData::Bool(false))],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -567,11 +587,13 @@ mod tests {
         let expr = Expr::Block {
             body: vec![
                 Expr::Output {
-                    data: vec![Expr::Literal(LiteralData::Flt(3.14))],
+                    data: vec![Expr::literal(LiteralData::Flt(3.14))],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -591,14 +613,17 @@ mod tests {
             body: vec![
                 Expr::Output {
                     data: vec![Expr::BinaryExpr {
-                        left: Box::new(Expr::Literal(LiteralData::Int(2))),
+                        left: Box::new(Expr::literal(LiteralData::Int(2))),
                         op: Operator::Add,
-                        right: Box::new(Expr::Literal(LiteralData::Int(3))),
+                        right: Box::new(Expr::literal(LiteralData::Int(3))),
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -617,11 +642,13 @@ mod tests {
         let expr = Expr::Block {
             body: vec![
                 Expr::Output {
-                    data: vec![Expr::Literal(LiteralData::Str("Hello".into()))],
+                    data: vec![Expr::literal(LiteralData::Str("Hello".into()))],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -642,17 +669,21 @@ mod tests {
                 Expr::Output {
                     data: vec![Expr::BinaryExpr {
                         left: Box::new(Expr::BinaryExpr {
-                            left: Box::new(Expr::Literal(LiteralData::Str("Hello".into()))),
+                            left: Box::new(Expr::literal(LiteralData::Str("Hello".into()))),
                             op: Operator::Add,
-                            right: Box::new(Expr::Literal(LiteralData::Str(" ".into()))),
+                            right: Box::new(Expr::literal(LiteralData::Str(" ".into()))),
+                            span: Span::NONE,
                         }),
                         op: Operator::Add,
-                        right: Box::new(Expr::Literal(LiteralData::Str("World".into()))),
+                        right: Box::new(Expr::literal(LiteralData::Str("World".into()))),
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -671,14 +702,17 @@ mod tests {
         let expr = Expr::Block {
             body: vec![Expr::If {
                 cond: Box::new(Expr::BinaryExpr {
-                    left: Box::new(Expr::Literal(LiteralData::Str("Hello".into()))),
+                    left: Box::new(Expr::literal(LiteralData::Str("Hello".into()))),
                     op: Operator::Eq,
-                    right: Box::new(Expr::Literal(LiteralData::Str("Hello".into()))),
+                    right: Box::new(Expr::literal(LiteralData::Str("Hello".into()))),
+                    span: Span::NONE,
                 }),
-                then: Box::new(Expr::Literal(LiteralData::Int(1))),
-                final_else: Box::new(Expr::Literal(LiteralData::Int(0))),
+                then: Box::new(Expr::literal(LiteralData::Int(1))),
+                final_else: Box::new(Expr::literal(LiteralData::Int(0))),
+                span: Span::NONE,
             }],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -697,14 +731,17 @@ mod tests {
         let expr = Expr::Block {
             body: vec![Expr::If {
                 cond: Box::new(Expr::BinaryExpr {
-                    left: Box::new(Expr::Literal(LiteralData::Str("Hello".into()))),
+                    left: Box::new(Expr::literal(LiteralData::Str("Hello".into()))),
                     op: Operator::Neq,
-                    right: Box::new(Expr::Literal(LiteralData::Str("World".into()))),
+                    right: Box::new(Expr::literal(LiteralData::Str("World".into()))),
+                    span: Span::NONE,
                 }),
-                then: Box::new(Expr::Literal(LiteralData::Int(1))),
-                final_else: Box::new(Expr::Literal(LiteralData::Int(0))),
+                then: Box::new(Expr::literal(LiteralData::Int(1))),
+                final_else: Box::new(Expr::literal(LiteralData::Int(0))),
+                span: Span::NONE,
             }],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -723,10 +760,11 @@ mod tests {
         let expr = Expr::ListLiteral {
             data_type: crate::syntax::DataType::Int,
             data: vec![
-                Expr::Literal(LiteralData::Int(10)),
-                Expr::Literal(LiteralData::Int(20)),
-                Expr::Literal(LiteralData::Int(30)),
+                Expr::literal(LiteralData::Int(10)),
+                Expr::literal(LiteralData::Int(20)),
+                Expr::literal(LiteralData::Int(30)),
             ],
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -754,25 +792,27 @@ mod tests {
                     value: Box::new(Expr::ListLiteral {
                         data_type: crate::syntax::DataType::Int,
                         data: vec![
-                            Expr::Literal(LiteralData::Int(10)),
-                            Expr::Literal(LiteralData::Int(20)),
-                            Expr::Literal(LiteralData::Int(30)),
+                            Expr::literal(LiteralData::Int(10)),
+                            Expr::literal(LiteralData::Int(20)),
+                            Expr::literal(LiteralData::Int(30)),
                         ],
+                        span: Span::NONE,
                     }),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Index {
                     expr: Box::new(Expr::Variable {
                         name: "nums".to_string(),
                         index: (0, 0),
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }),
-                    index: Box::new(Expr::Literal(LiteralData::Int(1))),
-                    span: crate::syntax::Span::NONE,
+                    index: Box::new(Expr::literal(LiteralData::Int(1))),
+                    span: Span::NONE,
                 },
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -794,13 +834,14 @@ mod tests {
             data: vec![
                 (
                     crate::syntax::KeyData::Int(1),
-                    Expr::Literal(LiteralData::Int(100)),
+                    Expr::literal(LiteralData::Int(100)),
                 ),
                 (
                     crate::syntax::KeyData::Int(2),
-                    Expr::Literal(LiteralData::Int(200)),
+                    Expr::literal(LiteralData::Int(200)),
                 ),
             ],
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -832,28 +873,30 @@ mod tests {
                         data: vec![
                             (
                                 crate::syntax::KeyData::Int(1),
-                                Expr::Literal(LiteralData::Int(25)),
+                                Expr::literal(LiteralData::Int(25)),
                             ),
                             (
                                 crate::syntax::KeyData::Int(2),
-                                Expr::Literal(LiteralData::Int(30)),
+                                Expr::literal(LiteralData::Int(30)),
                             ),
                         ],
+                        span: Span::NONE,
                     }),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Index {
                     expr: Box::new(Expr::Variable {
                         name: "ages".to_string(),
                         index: (0, 0),
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }),
-                    index: Box::new(Expr::Literal(LiteralData::Int(2))),
-                    span: crate::syntax::Span::NONE,
+                    index: Box::new(Expr::literal(LiteralData::Int(2))),
+                    span: Span::NONE,
                 },
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -881,36 +924,41 @@ mod tests {
                         data_type: crate::syntax::DataType::Int,
                         data: vec![
                             Expr::BinaryExpr {
-                                left: Box::new(Expr::Literal(LiteralData::Int(1))),
+                                left: Box::new(Expr::literal(LiteralData::Int(1))),
                                 op: Operator::Add,
-                                right: Box::new(Expr::Literal(LiteralData::Int(1))),
+                                right: Box::new(Expr::literal(LiteralData::Int(1))),
+                                span: Span::NONE,
                             },
                             Expr::BinaryExpr {
-                                left: Box::new(Expr::Literal(LiteralData::Int(2))),
+                                left: Box::new(Expr::literal(LiteralData::Int(2))),
                                 op: Operator::Mul,
-                                right: Box::new(Expr::Literal(LiteralData::Int(3))),
+                                right: Box::new(Expr::literal(LiteralData::Int(3))),
+                                span: Span::NONE,
                             },
                             Expr::BinaryExpr {
-                                left: Box::new(Expr::Literal(LiteralData::Int(10))),
+                                left: Box::new(Expr::literal(LiteralData::Int(10))),
                                 op: Operator::Sub,
-                                right: Box::new(Expr::Literal(LiteralData::Int(4))),
+                                right: Box::new(Expr::literal(LiteralData::Int(4))),
+                                span: Span::NONE,
                             },
                         ],
+                        span: Span::NONE,
                     }),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Index {
                     expr: Box::new(Expr::Variable {
                         name: "nums".to_string(),
                         index: (0, 0),
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }),
-                    index: Box::new(Expr::Literal(LiteralData::Int(2))),
-                    span: crate::syntax::Span::NONE,
+                    index: Box::new(Expr::literal(LiteralData::Int(2))),
+                    span: Span::NONE,
                 },
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -937,29 +985,32 @@ mod tests {
                     value: Box::new(Expr::ListLiteral {
                         data_type: crate::syntax::DataType::Bool,
                         data: vec![
-                            Expr::Literal(LiteralData::Bool(true)),
-                            Expr::Literal(LiteralData::Bool(false)),
-                            Expr::Literal(LiteralData::Bool(true)),
+                            Expr::literal(LiteralData::Bool(true)),
+                            Expr::literal(LiteralData::Bool(false)),
+                            Expr::literal(LiteralData::Bool(true)),
                         ],
+                        span: Span::NONE,
                     }),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::If {
                     cond: Box::new(Expr::Index {
                         expr: Box::new(Expr::Variable {
                             name: "flags".to_string(),
                             index: (0, 0),
-                            span: crate::syntax::Span::NONE,
+                            span: Span::NONE,
                         }),
-                        index: Box::new(Expr::Literal(LiteralData::Int(1))),
-                        span: crate::syntax::Span::NONE,
+                        index: Box::new(Expr::literal(LiteralData::Int(1))),
+                        span: Span::NONE,
                     }),
-                    then: Box::new(Expr::Literal(LiteralData::Int(100))),
-                    final_else: Box::new(Expr::Literal(LiteralData::Int(200))),
+                    then: Box::new(Expr::literal(LiteralData::Int(100))),
+                    final_else: Box::new(Expr::literal(LiteralData::Int(200))),
+                    span: Span::NONE,
                 },
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -986,28 +1037,31 @@ mod tests {
                     value: Box::new(Expr::ListLiteral {
                         data_type: crate::syntax::DataType::Str,
                         data: vec![
-                            Expr::Literal(LiteralData::Str("Alice".into())),
-                            Expr::Literal(LiteralData::Str("Bob".into())),
-                            Expr::Literal(LiteralData::Str("Carol".into())),
+                            Expr::literal(LiteralData::Str("Alice".into())),
+                            Expr::literal(LiteralData::Str("Bob".into())),
+                            Expr::literal(LiteralData::Str("Carol".into())),
                         ],
+                        span: Span::NONE,
                     }),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Output {
                     data: vec![Expr::Index {
                         expr: Box::new(Expr::Variable {
                             name: "names".to_string(),
                             index: (0, 0),
-                            span: crate::syntax::Span::NONE,
+                            span: Span::NONE,
                         }),
-                        index: Box::new(Expr::Literal(LiteralData::Int(1))),
-                        span: crate::syntax::Span::NONE,
+                        index: Box::new(Expr::literal(LiteralData::Int(1))),
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1045,28 +1099,30 @@ mod tests {
                         data: vec![
                             (
                                 crate::syntax::KeyData::Bool(true),
-                                Expr::Literal(LiteralData::Int(100)),
+                                Expr::literal(LiteralData::Int(100)),
                             ),
                             (
                                 crate::syntax::KeyData::Bool(false),
-                                Expr::Literal(LiteralData::Int(200)),
+                                Expr::literal(LiteralData::Int(200)),
                             ),
                         ],
+                        span: Span::NONE,
                     }),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Index {
                     expr: Box::new(Expr::Variable {
                         name: "vals".to_string(),
                         index: (0, 0),
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }),
-                    index: Box::new(Expr::Literal(LiteralData::Bool(false))),
-                    span: crate::syntax::Span::NONE,
+                    index: Box::new(Expr::literal(LiteralData::Bool(false))),
+                    span: Span::NONE,
                 },
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1083,7 +1139,8 @@ mod tests {
 
         // len('Hello')
         let expr = Expr::Len {
-            expr: Box::new(Expr::Literal(LiteralData::Str("Hello".into()))),
+            expr: Box::new(Expr::literal(LiteralData::Str("Hello".into()))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1110,23 +1167,26 @@ mod tests {
                     value: Box::new(Expr::ListLiteral {
                         data_type: crate::syntax::DataType::Int,
                         data: vec![
-                            Expr::Literal(LiteralData::Int(10)),
-                            Expr::Literal(LiteralData::Int(20)),
-                            Expr::Literal(LiteralData::Int(30)),
+                            Expr::literal(LiteralData::Int(10)),
+                            Expr::literal(LiteralData::Int(20)),
+                            Expr::literal(LiteralData::Int(30)),
                         ],
+                        span: Span::NONE,
                     }),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Len {
                     expr: Box::new(Expr::Variable {
                         name: "nums".to_string(),
                         index: (0, 0),
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }),
+                    span: Span::NONE,
                 },
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1157,30 +1217,33 @@ mod tests {
                         data: vec![
                             (
                                 crate::syntax::KeyData::Int(1),
-                                Expr::Literal(LiteralData::Int(25)),
+                                Expr::literal(LiteralData::Int(25)),
                             ),
                             (
                                 crate::syntax::KeyData::Int(2),
-                                Expr::Literal(LiteralData::Int(30)),
+                                Expr::literal(LiteralData::Int(30)),
                             ),
                             (
                                 crate::syntax::KeyData::Int(3),
-                                Expr::Literal(LiteralData::Int(35)),
+                                Expr::literal(LiteralData::Int(35)),
                             ),
                         ],
+                        span: Span::NONE,
                     }),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Len {
                     expr: Box::new(Expr::Variable {
                         name: "ages".to_string(),
                         index: (0, 0),
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }),
+                    span: Span::NONE,
                 },
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1197,9 +1260,10 @@ mod tests {
 
         // true and true = true (1)
         let expr = Expr::BinaryExpr {
-            left: Box::new(Expr::Literal(LiteralData::Bool(true))),
+            left: Box::new(Expr::literal(LiteralData::Bool(true))),
             op: Operator::And,
-            right: Box::new(Expr::Literal(LiteralData::Bool(true))),
+            right: Box::new(Expr::literal(LiteralData::Bool(true))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1216,9 +1280,10 @@ mod tests {
 
         // true and false = false (0)
         let expr = Expr::BinaryExpr {
-            left: Box::new(Expr::Literal(LiteralData::Bool(true))),
+            left: Box::new(Expr::literal(LiteralData::Bool(true))),
             op: Operator::And,
-            right: Box::new(Expr::Literal(LiteralData::Bool(false))),
+            right: Box::new(Expr::literal(LiteralData::Bool(false))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1235,9 +1300,10 @@ mod tests {
 
         // false and false = false (0)
         let expr = Expr::BinaryExpr {
-            left: Box::new(Expr::Literal(LiteralData::Bool(false))),
+            left: Box::new(Expr::literal(LiteralData::Bool(false))),
             op: Operator::And,
-            right: Box::new(Expr::Literal(LiteralData::Bool(false))),
+            right: Box::new(Expr::literal(LiteralData::Bool(false))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1254,9 +1320,10 @@ mod tests {
 
         // true or false = true (1)
         let expr = Expr::BinaryExpr {
-            left: Box::new(Expr::Literal(LiteralData::Bool(true))),
+            left: Box::new(Expr::literal(LiteralData::Bool(true))),
             op: Operator::Or,
-            right: Box::new(Expr::Literal(LiteralData::Bool(false))),
+            right: Box::new(Expr::literal(LiteralData::Bool(false))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1273,9 +1340,10 @@ mod tests {
 
         // false or false = false (0)
         let expr = Expr::BinaryExpr {
-            left: Box::new(Expr::Literal(LiteralData::Bool(false))),
+            left: Box::new(Expr::literal(LiteralData::Bool(false))),
             op: Operator::Or,
-            right: Box::new(Expr::Literal(LiteralData::Bool(false))),
+            right: Box::new(Expr::literal(LiteralData::Bool(false))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1294,19 +1362,23 @@ mod tests {
         let expr = Expr::If {
             cond: Box::new(Expr::BinaryExpr {
                 left: Box::new(Expr::BinaryExpr {
-                    left: Box::new(Expr::Literal(LiteralData::Int(5))),
+                    left: Box::new(Expr::literal(LiteralData::Int(5))),
                     op: Operator::Gt,
-                    right: Box::new(Expr::Literal(LiteralData::Int(3))),
+                    right: Box::new(Expr::literal(LiteralData::Int(3))),
+                    span: Span::NONE,
                 }),
                 op: Operator::And,
                 right: Box::new(Expr::BinaryExpr {
-                    left: Box::new(Expr::Literal(LiteralData::Int(10))),
+                    left: Box::new(Expr::literal(LiteralData::Int(10))),
                     op: Operator::Lt,
-                    right: Box::new(Expr::Literal(LiteralData::Int(20))),
+                    right: Box::new(Expr::literal(LiteralData::Int(20))),
+                    span: Span::NONE,
                 }),
+                span: Span::NONE,
             }),
-            then: Box::new(Expr::Literal(LiteralData::Int(100))),
-            final_else: Box::new(Expr::Literal(LiteralData::Int(200))),
+            then: Box::new(Expr::literal(LiteralData::Int(100))),
+            final_else: Box::new(Expr::literal(LiteralData::Int(200))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1325,19 +1397,23 @@ mod tests {
         let expr = Expr::If {
             cond: Box::new(Expr::BinaryExpr {
                 left: Box::new(Expr::BinaryExpr {
-                    left: Box::new(Expr::Literal(LiteralData::Int(5))),
+                    left: Box::new(Expr::literal(LiteralData::Int(5))),
                     op: Operator::Lt,
-                    right: Box::new(Expr::Literal(LiteralData::Int(3))),
+                    right: Box::new(Expr::literal(LiteralData::Int(3))),
+                    span: Span::NONE,
                 }),
                 op: Operator::Or,
                 right: Box::new(Expr::BinaryExpr {
-                    left: Box::new(Expr::Literal(LiteralData::Int(10))),
+                    left: Box::new(Expr::literal(LiteralData::Int(10))),
                     op: Operator::Lt,
-                    right: Box::new(Expr::Literal(LiteralData::Int(20))),
+                    right: Box::new(Expr::literal(LiteralData::Int(20))),
+                    span: Span::NONE,
                 }),
+                span: Span::NONE,
             }),
-            then: Box::new(Expr::Literal(LiteralData::Int(100))),
-            final_else: Box::new(Expr::Literal(LiteralData::Int(200))),
+            then: Box::new(Expr::literal(LiteralData::Int(100))),
+            final_else: Box::new(Expr::literal(LiteralData::Int(200))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1357,14 +1433,17 @@ mod tests {
             body: vec![
                 Expr::Output {
                     data: vec![Expr::BinaryExpr {
-                        left: Box::new(Expr::Literal(LiteralData::Flt(3.14))),
+                        left: Box::new(Expr::literal(LiteralData::Flt(3.14))),
                         op: Operator::Add,
-                        right: Box::new(Expr::Literal(LiteralData::Flt(2.86))),
+                        right: Box::new(Expr::literal(LiteralData::Flt(2.86))),
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1385,28 +1464,35 @@ mod tests {
             body: vec![
                 Expr::Output {
                     data: vec![Expr::BinaryExpr {
-                        left: Box::new(Expr::Literal(LiteralData::Flt(10.5))),
+                        left: Box::new(Expr::literal(LiteralData::Flt(10.5))),
                         op: Operator::Sub,
-                        right: Box::new(Expr::Literal(LiteralData::Flt(2.5))),
+                        right: Box::new(Expr::literal(LiteralData::Flt(2.5))),
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
                 Expr::Output {
                     data: vec![Expr::BinaryExpr {
-                        left: Box::new(Expr::Literal(LiteralData::Flt(4.0))),
+                        left: Box::new(Expr::literal(LiteralData::Flt(4.0))),
                         op: Operator::Mul,
-                        right: Box::new(Expr::Literal(LiteralData::Flt(2.5))),
+                        right: Box::new(Expr::literal(LiteralData::Flt(2.5))),
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
                 Expr::Output {
                     data: vec![Expr::BinaryExpr {
-                        left: Box::new(Expr::Literal(LiteralData::Flt(9.0))),
+                        left: Box::new(Expr::literal(LiteralData::Flt(9.0))),
                         op: Operator::Div,
-                        right: Box::new(Expr::Literal(LiteralData::Flt(3.0))),
+                        right: Box::new(Expr::literal(LiteralData::Flt(3.0))),
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1425,12 +1511,14 @@ mod tests {
         // if 3.5 > 2.1 { 1 } else { 0 }
         let expr = Expr::If {
             cond: Box::new(Expr::BinaryExpr {
-                left: Box::new(Expr::Literal(LiteralData::Flt(3.5))),
+                left: Box::new(Expr::literal(LiteralData::Flt(3.5))),
                 op: Operator::Gt,
-                right: Box::new(Expr::Literal(LiteralData::Flt(2.1))),
+                right: Box::new(Expr::literal(LiteralData::Flt(2.1))),
+                span: Span::NONE,
             }),
-            then: Box::new(Expr::Literal(LiteralData::Int(1))),
-            final_else: Box::new(Expr::Literal(LiteralData::Int(0))),
+            then: Box::new(Expr::literal(LiteralData::Int(1))),
+            final_else: Box::new(Expr::literal(LiteralData::Int(0))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1448,12 +1536,14 @@ mod tests {
         // if 3.0 = 3.0 { 1 } else { 0 }
         let expr = Expr::If {
             cond: Box::new(Expr::BinaryExpr {
-                left: Box::new(Expr::Literal(LiteralData::Flt(3.0))),
+                left: Box::new(Expr::literal(LiteralData::Flt(3.0))),
                 op: Operator::Eq,
-                right: Box::new(Expr::Literal(LiteralData::Flt(3.0))),
+                right: Box::new(Expr::literal(LiteralData::Flt(3.0))),
+                span: Span::NONE,
             }),
-            then: Box::new(Expr::Literal(LiteralData::Int(1))),
-            final_else: Box::new(Expr::Literal(LiteralData::Int(0))),
+            then: Box::new(Expr::literal(LiteralData::Int(1))),
+            final_else: Box::new(Expr::literal(LiteralData::Int(0))),
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1475,17 +1565,17 @@ mod tests {
                     var_name: "pi".to_string(),
                     index: (0, 0),
                     data_type: crate::syntax::DataType::Flt,
-                    value: Box::new(Expr::Literal(LiteralData::Flt(3.14159))),
+                    value: Box::new(Expr::literal(LiteralData::Flt(3.14159))),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Let {
                     var_name: "radius".to_string(),
                     index: (0, 0),
                     data_type: crate::syntax::DataType::Flt,
-                    value: Box::new(Expr::Literal(LiteralData::Flt(2.0))),
+                    value: Box::new(Expr::literal(LiteralData::Flt(2.0))),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Output {
                     data: vec![Expr::BinaryExpr {
@@ -1493,26 +1583,30 @@ mod tests {
                             left: Box::new(Expr::Variable {
                                 name: "pi".to_string(),
                                 index: (0, 0),
-                                span: crate::syntax::Span::NONE,
+                                span: Span::NONE,
                             }),
                             op: Operator::Mul,
                             right: Box::new(Expr::Variable {
                                 name: "radius".to_string(),
                                 index: (0, 0),
-                                span: crate::syntax::Span::NONE,
+                                span: Span::NONE,
                             }),
+                            span: Span::NONE,
                         }),
                         op: Operator::Mul,
                         right: Box::new(Expr::Variable {
                             name: "radius".to_string(),
                             index: (0, 0),
-                            span: crate::syntax::Span::NONE,
+                            span: Span::NONE,
                         }),
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1532,11 +1626,17 @@ mod tests {
         let expr = Expr::Block {
             body: vec![
                 Expr::Output {
-                    data: vec![Expr::Range(LiteralData::Int(1), LiteralData::Int(10))],
+                    data: vec![Expr::Range {
+                        start: LiteralData::Int(1),
+                        end: LiteralData::Int(10),
+                        span: Span::NONE,
+                    }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1560,51 +1660,55 @@ mod tests {
                     var_name: "start".to_string(),
                     index: (0, 0),
                     data_type: DataType::Int,
-                    value: Box::new(Expr::Literal(LiteralData::Int(5))),
+                    value: Box::new(Expr::literal(LiteralData::Int(5))),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Let {
                     var_name: "end".to_string(),
                     index: (0, 0),
                     data_type: DataType::Int,
-                    value: Box::new(Expr::Literal(LiteralData::Int(15))),
+                    value: Box::new(Expr::literal(LiteralData::Int(15))),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Let {
                     var_name: "r".to_string(),
                     index: (0, 0),
-                    data_type: DataType::Range(Box::new(Expr::Range(
-                        LiteralData::Int(0),
-                        LiteralData::Int(0),
-                    ))),
+                    data_type: DataType::Range(Box::new(Expr::Range {
+                        start: LiteralData::Int(0),
+                        end: LiteralData::Int(0),
+                        span: Span::NONE,
+                    })),
                     value: Box::new(Expr::BinaryExpr {
                         left: Box::new(Expr::Variable {
                             name: "start".to_string(),
                             index: (0, 0),
-                            span: crate::syntax::Span::NONE,
+                            span: Span::NONE,
                         }),
                         op: Operator::Range,
                         right: Box::new(Expr::Variable {
                             name: "end".to_string(),
                             index: (0, 0),
-                            span: crate::syntax::Span::NONE,
+                            span: Span::NONE,
                         }),
+                        span: Span::NONE,
                     }),
                     mutable: false,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Output {
                     data: vec![Expr::Variable {
                         name: "r".to_string(),
                         index: (0, 0),
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1635,13 +1739,14 @@ mod tests {
                         value: Function {
                             params: vec![],
                             return_type: DataType::Int,
-                            body: Box::new(Expr::Literal(LiteralData::Int(5))),
+                            body: Box::new(Expr::literal(LiteralData::Int(5))),
                             receiver_type: None,
                             builtin: None,
                         },
                         environment: 0,
+                        span: Span::NONE,
                     }),
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 // Call function and output
                 Expr::Output {
@@ -1649,12 +1754,14 @@ mod tests {
                         fn_name: "get_five".to_string(),
                         index: (0, 0),
                         args: vec![],
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1690,7 +1797,7 @@ mod tests {
                                     default: None,
                                     index: (0, 0),
                                     copy: false,
-                                    span: crate::syntax::Span::NONE,
+                                    span: Span::NONE,
                                 },
                                 Param {
                                     name: "y".to_string(),
@@ -1698,7 +1805,7 @@ mod tests {
                                     default: None,
                                     index: (0, 0),
                                     copy: false,
-                                    span: crate::syntax::Span::NONE,
+                                    span: Span::NONE,
                                 },
                             ],
                             return_type: DataType::Int,
@@ -1706,21 +1813,23 @@ mod tests {
                                 left: Box::new(Expr::Variable {
                                     name: "x".to_string(),
                                     index: (0, 0),
-                                    span: crate::syntax::Span::NONE,
+                                    span: Span::NONE,
                                 }),
                                 op: Operator::Add,
                                 right: Box::new(Expr::Variable {
                                     name: "y".to_string(),
                                     index: (0, 0),
-                                    span: crate::syntax::Span::NONE,
+                                    span: Span::NONE,
                                 }),
+                                span: Span::NONE,
                             }),
                             receiver_type: None,
                             builtin: None,
                         },
                         environment: 0,
+                        span: Span::NONE,
                     }),
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 // Call function and output
                 Expr::Output {
@@ -1730,19 +1839,23 @@ mod tests {
                         args: vec![
                             KeywordArg {
                                 name: "x".to_string(),
-                                value: Expr::Literal(LiteralData::Int(3)),
+                                value: Expr::literal(LiteralData::Int(3)),
+                                span: Span::NONE,
                             },
                             KeywordArg {
                                 name: "y".to_string(),
-                                value: Expr::Literal(LiteralData::Int(4)),
+                                value: Expr::literal(LiteralData::Int(4)),
+                                span: Span::NONE,
                             },
                         ],
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1779,7 +1892,7 @@ mod tests {
                                 default: None,
                                 index: (0, 0),
                                 copy: false,
-                                span: crate::syntax::Span::NONE,
+                                span: Span::NONE,
                             }],
                             return_type: DataType::Int,
                             body: Box::new(Expr::If {
@@ -1787,17 +1900,18 @@ mod tests {
                                     left: Box::new(Expr::Variable {
                                         name: "n".to_string(),
                                         index: (0, 0),
-                                        span: crate::syntax::Span::NONE,
+                                        span: Span::NONE,
                                     }),
                                     op: Operator::Lte,
-                                    right: Box::new(Expr::Literal(LiteralData::Int(1))),
+                                    right: Box::new(Expr::literal(LiteralData::Int(1))),
+                                    span: Span::NONE,
                                 }),
-                                then: Box::new(Expr::Literal(LiteralData::Int(1))),
+                                then: Box::new(Expr::literal(LiteralData::Int(1))),
                                 final_else: Box::new(Expr::BinaryExpr {
                                     left: Box::new(Expr::Variable {
                                         name: "n".to_string(),
                                         index: (0, 0),
-                                        span: crate::syntax::Span::NONE,
+                                        span: Span::NONE,
                                     }),
                                     op: Operator::Mul,
                                     right: Box::new(Expr::Call {
@@ -1809,22 +1923,27 @@ mod tests {
                                                 left: Box::new(Expr::Variable {
                                                     name: "n".to_string(),
                                                     index: (0, 0),
-                                                    span: crate::syntax::Span::NONE,
+                                                    span: Span::NONE,
                                                 }),
                                                 op: Operator::Sub,
-                                                right: Box::new(Expr::Literal(LiteralData::Int(1))),
+                                                right: Box::new(Expr::literal(LiteralData::Int(1))),
+                                                span: Span::NONE,
                                             },
+                                            span: Span::NONE,
                                         }],
-                                        span: crate::syntax::Span::NONE,
+                                        span: Span::NONE,
                                     }),
+                                    span: Span::NONE,
                                 }),
+                                span: Span::NONE,
                             }),
                             receiver_type: None,
                             builtin: None,
                         },
                         environment: 0,
+                        span: Span::NONE,
                     }),
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 // Call function and output
                 Expr::Output {
@@ -1833,14 +1952,17 @@ mod tests {
                         index: (0, 0),
                         args: vec![KeywordArg {
                             name: "n".to_string(),
-                            value: Expr::Literal(LiteralData::Int(5)),
+                            value: Expr::literal(LiteralData::Int(5)),
+                            span: Span::NONE,
                         }],
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1865,28 +1987,30 @@ mod tests {
             body: vec![
                 Expr::Let {
                     var_name: "s".to_string(),
-                    value: Box::new(Expr::Literal(LiteralData::Str("'hello'".into()))),
+                    value: Box::new(Expr::literal(LiteralData::Str("'hello'".into()))),
                     mutable: false,
                     index: (0, 0),
                     data_type: DataType::Str,
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Output {
                     data: vec![Expr::MethodCall {
                         receiver: Box::new(Expr::Variable {
                             name: "s".to_string(),
                             index: (0, 0),
-                            span: crate::syntax::Span::NONE,
+                            span: Span::NONE,
                         }),
                         method_name: "upper".to_string(),
                         fn_index: (0, 0),
                         args: vec![],
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1910,25 +2034,29 @@ mod tests {
             body: vec![
                 Expr::Output {
                     data: vec![Expr::MethodCall {
-                        receiver: Box::new(Expr::Literal(LiteralData::Str("'Hello World'".into()))),
+                        receiver: Box::new(Expr::literal(LiteralData::Str("'Hello World'".into()))),
                         method_name: "substring".to_string(),
                         fn_index: (0, 0),
                         args: vec![
                             KeywordArg {
                                 name: "start".to_string(),
-                                value: Expr::Literal(LiteralData::Int(0)),
+                                value: Expr::literal(LiteralData::Int(0)),
+                                span: Span::NONE,
                             },
                             KeywordArg {
                                 name: "end".to_string(),
-                                value: Expr::Literal(LiteralData::Int(5)),
+                                value: Expr::literal(LiteralData::Int(5)),
+                                span: Span::NONE,
                             },
                         ],
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1955,20 +2083,23 @@ mod tests {
                         receiver: Box::new(Expr::ListLiteral {
                             data_type: DataType::Int,
                             data: vec![
-                                Expr::Literal(LiteralData::Int(10)),
-                                Expr::Literal(LiteralData::Int(20)),
-                                Expr::Literal(LiteralData::Int(30)),
+                                Expr::literal(LiteralData::Int(10)),
+                                Expr::literal(LiteralData::Int(20)),
+                                Expr::literal(LiteralData::Int(30)),
                             ],
+                            span: Span::NONE,
                         }),
                         method_name: "first".to_string(),
                         fn_index: (0, 0),
                         args: vec![],
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -1997,17 +2128,18 @@ mod tests {
                     value: Box::new(Expr::ListLiteral {
                         data_type: DataType::Int,
                         data: vec![
-                            Expr::Literal(LiteralData::Int(1)),
-                            Expr::Literal(LiteralData::Int(2)),
-                            Expr::Literal(LiteralData::Int(3)),
+                            Expr::literal(LiteralData::Int(1)),
+                            Expr::literal(LiteralData::Int(2)),
+                            Expr::literal(LiteralData::Int(3)),
                         ],
+                        span: Span::NONE,
                     }),
                     mutable: false,
                     index: (0, 0),
                     data_type: DataType::List {
                         element_type: Box::new(DataType::Int),
                     },
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Let {
                     var_name: "rev".to_string(),
@@ -2015,36 +2147,38 @@ mod tests {
                         receiver: Box::new(Expr::Variable {
                             name: "nums".to_string(),
                             index: (0, 0),
-                            span: crate::syntax::Span::NONE,
+                            span: Span::NONE,
                         }),
                         method_name: "reverse".to_string(),
                         fn_index: (0, 0),
                         args: vec![],
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }),
                     mutable: false,
                     index: (0, 0),
                     data_type: DataType::List {
                         element_type: Box::new(DataType::Int),
                     },
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Output {
                     data: vec![Expr::MethodCall {
                         receiver: Box::new(Expr::Variable {
                             name: "rev".to_string(),
                             index: (0, 0),
-                            span: crate::syntax::Span::NONE,
+                            span: Span::NONE,
                         }),
                         method_name: "first".to_string(),
                         fn_index: (0, 0),
                         args: vec![],
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
@@ -2074,9 +2208,10 @@ mod tests {
                         key_type: DataType::Int,
                         value_type: DataType::Int,
                         data: vec![
-                            (KeyData::Int(1), Expr::Literal(LiteralData::Int(10))),
-                            (KeyData::Int(2), Expr::Literal(LiteralData::Int(20))),
+                            (KeyData::Int(1), Expr::literal(LiteralData::Int(10))),
+                            (KeyData::Int(2), Expr::literal(LiteralData::Int(20))),
                         ],
+                        span: Span::NONE,
                     }),
                     mutable: false,
                     index: (0, 0),
@@ -2084,7 +2219,7 @@ mod tests {
                         key_type: Box::new(DataType::Int),
                         value_type: Box::new(DataType::Int),
                     },
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Let {
                     var_name: "k".to_string(),
@@ -2092,36 +2227,38 @@ mod tests {
                         receiver: Box::new(Expr::Variable {
                             name: "m".to_string(),
                             index: (0, 0),
-                            span: crate::syntax::Span::NONE,
+                            span: Span::NONE,
                         }),
                         method_name: "keys".to_string(),
                         fn_index: (0, 0),
                         args: vec![],
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }),
                     mutable: false,
                     index: (0, 0),
                     data_type: DataType::List {
                         element_type: Box::new(DataType::Int),
                     },
-                    span: crate::syntax::Span::NONE,
+                    span: Span::NONE,
                 },
                 Expr::Output {
                     data: vec![Expr::MethodCall {
                         receiver: Box::new(Expr::Variable {
                             name: "k".to_string(),
                             index: (0, 0),
-                            span: crate::syntax::Span::NONE,
+                            span: Span::NONE,
                         }),
                         method_name: "first".to_string(),
                         fn_index: (0, 0),
                         args: vec![],
-                        span: crate::syntax::Span::NONE,
+                        span: Span::NONE,
                     }],
+                    span: Span::NONE,
                 },
-                Expr::Literal(LiteralData::Int(0)),
+                Expr::literal(LiteralData::Int(0)),
             ],
             environment: 0,
+            span: Span::NONE,
         };
 
         let mut symbols = SymbolTable::new();
