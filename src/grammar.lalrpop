@@ -29,7 +29,6 @@ pub ProgramPartExpr: Expr = {
     ExprBlock,
     ExprType,
     ExprOutput,
-    ExprLen,
     ExprIf,
     ExprWhile,
     ExprLet,
@@ -41,10 +40,6 @@ pub ProgramPartExpr: Expr = {
 
 ExprOutput: Expr =  {
     <l:@L> "output" "(" <o:CommaSeparated<ProgramPartExpr>> ")" <r:@R> => Expr::Output { data: o, span: Span(l, r) },
-}
-
-ExprLen: Expr = {
-    <l:@L> "len" "(" <e:ProgramPartExpr> ")" <r:@R> => Expr::Len { expr: Box::new(e), span: Span(l, r) },
 }
 
 ExprBlock: Expr = {
@@ -225,6 +220,7 @@ Postfix: Expr = {
 
 Atom: Expr = {
     "(" <e:ProgramPartExpr> ")" => e,
+    <l:@L> "len" "(" <e:ProgramPartExpr> ")" <r:@R> => Expr::Len { expr: Box::new(e), span: Span(l, r) },
     <l:@L> <d:LiteralData> <r:@R> => Expr::Literal { value: d, span: Span(l, r) },
     <l:@L> "[" <elements:CommaSeparated<ProgramPartExpr>> "]" <r:@R> => {
         Expr::ListLiteral {

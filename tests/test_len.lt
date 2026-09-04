@@ -35,3 +35,8 @@ let list1_len = len([1, 2]);
 let list2_len = len([3, 4, 5]);
 let total = list1_len + list2_len;
 output(total);             // Should output: 5
+
+// len() is an ordinary expression: usable inside operators and conditions
+let var i = 0;
+while i < len(mylist) { i := i + 1 };
+output('len in expressions:', len(mylist) + 1, i >= len(mylist));
