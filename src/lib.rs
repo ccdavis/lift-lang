@@ -19,4 +19,7 @@ pub mod lsp;
 
 // Re-export the grammar module
 use lalrpop_util::lalrpop_mod;
-lalrpop_mod!(pub grammar);
+lalrpop_mod!(
+    #[allow(clippy::all)]
+    pub grammar
+);

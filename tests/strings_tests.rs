@@ -308,7 +308,7 @@ fn both_backends(src: &str) -> String {
 fn cli_output_prints_strings_in_quotes_in_both_backends() {
     let out = both_backends("output('hi', 'it\\'s', 'a\\\\b', ['x', 'y'], #{'k': 'v'})");
     assert!(
-        out.starts_with("'hi' 'it's' 'a\\b' ['x','y'] {'k':'v'} \n"),
+        out.starts_with("'hi' 'it's' 'a\\b' ['x','y'] {'k':'v'}\n"),
         "{out}"
     );
 }
@@ -318,7 +318,7 @@ fn cli_character_semantics_agree_in_both_backends() {
     let out = both_backends(
         "let h = 'héllo'; output(len(h), h.substring(start: 1, end: 3), h.upper(), 'ÄÖ'.lower())",
     );
-    assert!(out.starts_with("5 'él' 'HÉLLO' 'äö' \n"), "{out}");
+    assert!(out.starts_with("5 'él' 'HÉLLO' 'äö'\n"), "{out}");
 }
 
 #[test]
@@ -327,7 +327,7 @@ fn cli_maps_are_ordered_by_key_in_both_backends() {
         "let m = #{2: 'a', 10: 'b', 1: 'c'}; output(m, m.keys(), m.values(), #{'b': 1, 'a': 2})",
     );
     assert!(
-        out.starts_with("{1:'c',2:'a',10:'b'} [1,2,10] ['c','a','b'] {'a':2,'b':1} \n"),
+        out.starts_with("{1:'c',2:'a',10:'b'} [1,2,10] ['c','a','b'] {'a':2,'b':1}\n"),
         "{out}"
     );
 }
@@ -335,14 +335,14 @@ fn cli_maps_are_ordered_by_key_in_both_backends() {
 #[test]
 fn cli_string_equality_agrees_in_both_backends() {
     let out = both_backends("output('abc' = 'abc', 'ab' + 'c' = 'abc', 'abc' <> 'abd', 'a' = 'b')");
-    assert!(out.starts_with("true true true false \n"), "{out}");
+    assert!(out.starts_with("true true true false\n"), "{out}");
 }
 
 #[test]
 fn cli_split_and_join_agree_in_both_backends() {
     let out =
         both_backends("output('a,b,,c'.split(delimiter: ','), ['x', 'y'].join(separator: '-'))");
-    assert!(out.starts_with("['a','b','','c'] 'x-y' \n"), "{out}");
+    assert!(out.starts_with("['a','b','','c'] 'x-y'\n"), "{out}");
 }
 
 /// JIT runtime errors terminate the process with status 1 after flushing
@@ -356,7 +356,7 @@ fn assert_jit_runtime_error(src: &str, message: &str) {
         jit.stderr
     );
     assert!(
-        jit.stdout.starts_with("'before' \n"),
+        jit.stdout.starts_with("'before'\n"),
         "output before the error must be flushed: {:?}",
         jit.stdout
     );

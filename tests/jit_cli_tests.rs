@@ -57,7 +57,7 @@ fn jit_division_by_zero_is_a_runtime_error() {
     let src = "let z = 0; output(1); output(10 / z); output(2)";
     let jit = cli(src, true);
     assert_eq!(jit.status, Some(1), "{}", jit.stderr);
-    assert_eq!(jit.stdout, "1 \n", "output before the error is flushed");
+    assert_eq!(jit.stdout, "1\n", "output before the error is flushed");
     assert!(
         jit.stderr.contains("Runtime error: Division by zero"),
         "{}",
@@ -74,7 +74,7 @@ fn jit_division_by_zero_inside_a_function_and_a_loop() {
                let var i = 2; while i >= 0 { output(div(a: 6, b: i)); i := i - 1 }";
     let jit = cli(src, true);
     assert_eq!(jit.status, Some(1), "{}", jit.stderr);
-    assert_eq!(jit.stdout, "3 \n6 \n");
+    assert_eq!(jit.stdout, "3\n6\n");
     assert!(jit.stderr.contains("Division by zero"), "{}", jit.stderr);
 }
 
@@ -103,7 +103,7 @@ fn jit_unit_functions_and_fn_unit_values_agree_with_the_interpreter() {
          say(x: 1); twice(f: Lambda (n: Int): Unit { output('n', n) }, x: 2);\
          let show: Fn(Str): Unit = Lambda (s: Str): Unit { output(s) }; show(s: 'done')",
     );
-    assert_eq!(out, "'say' 1 \n'n' 2 \n'n' 2 \n'done' \nUnit\n");
+    assert_eq!(out, "'say' 1\n'n' 2\n'n' 2\n'done'\nUnit\n");
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn jit_struct_output_and_equality_agree_with_the_interpreter() {
     );
     assert_eq!(
         out,
-        "Person { age: 37, name: 'Ada', tags: ['x','y'] } 'Ada' ['x','y'] 37 \ntrue true \ntrue \nUnit\n"
+        "Person { age: 37, name: 'Ada', tags: ['x','y'] } 'Ada' ['x','y'] 37\ntrue true\ntrue\nUnit\n"
     );
 }
 
@@ -128,7 +128,7 @@ fn jit_arguments_are_evaluated_in_source_order_in_both_backends() {
          function f(a: Int, b: Int, c: Int): Int { a * 100 + b * 10 + c };\
          output(f(c: trace(tag: 1), a: trace(tag: 2), b: trace(tag: 3)))",
     );
-    assert_eq!(out, "1 \n2 \n3 \n231 \nUnit\n");
+    assert_eq!(out, "1\n2\n3\n231\nUnit\n");
 }
 
 #[test]
@@ -145,7 +145,7 @@ fn jit_short_circuit_skips_the_right_operand() {
     assert_eq!(jit.status, Some(0), "{}", jit.stderr);
     assert_eq!(
         jit.stdout,
-        "false \nfalse \ntrue \ntrue \ntrue \nfalse \nfalse \nfalse \ntrue \ntrue \nUnit\n"
+        "false\nfalse\ntrue\ntrue\ntrue\nfalse\nfalse\nfalse\ntrue\ntrue\nUnit\n"
     );
 }
 
@@ -157,5 +157,5 @@ fn jit_shadowing_and_scoped_release_agree_with_the_interpreter() {
          while i < 3 { i := i + 1; let i = 'xy' + 'z'; let n = len(i); total := total + n };\
          output(total); { let x = 2.5; output(x) }; output(x)",
     );
-    assert_eq!(out, "'abc' \n5 3 \n9 \n2.5 \n5 \nUnit\n");
+    assert_eq!(out, "'abc'\n5 3\n9\n2.5\n5\nUnit\n");
 }

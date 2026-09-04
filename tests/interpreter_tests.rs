@@ -201,7 +201,7 @@ fn arguments_are_evaluated_in_source_order() {
         output(sub(b: show(x: 1), a: show(x: 2)))";
     let (stdout, _, status) = cli(src);
     assert_eq!(status, Some(0));
-    assert_eq!(stdout, "1 \n2 \n1 \nUnit\n");
+    assert_eq!(stdout, "1\n2\n1\nUnit\n");
 }
 
 #[test]
@@ -216,7 +216,7 @@ fn and_and_or_short_circuit() {
     assert_eq!(status, Some(0));
     assert_eq!(
         stdout,
-        "false \ntrue \n'evaluated' \ntrue \n'evaluated' \ntrue \nUnit\n"
+        "false\ntrue\n'evaluated'\ntrue\n'evaluated'\ntrue\nUnit\n"
     );
 }
 
@@ -330,14 +330,14 @@ fn output_separates_values_with_single_spaces() {
     // JIT runtime's format today and the two backends must agree.
     let (stdout, _, status) = cli("output(1, 'a', [1, 2], 2.5, true);\noutput('x')");
     assert_eq!(status, Some(0));
-    assert_eq!(stdout, "1 'a' [1,2] 2.5 true \n'x' \nUnit\n");
+    assert_eq!(stdout, "1 'a' [1,2] 2.5 true\n'x'\nUnit\n");
 }
 
 #[test]
 fn output_prints_values_before_a_failing_argument() {
     let (stdout, stderr, status) = cli("let xs = [1];\noutput('before', xs[3])");
     assert_eq!(status, Some(1));
-    assert_eq!(stdout, "'before' ");
+    assert_eq!(stdout, "'before'");
     assert_eq!(
         stderr.trim_end(),
         "Runtime error: line 2, col 18: Index 3 out of bounds for list of length 1"

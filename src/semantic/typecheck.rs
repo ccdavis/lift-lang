@@ -172,15 +172,7 @@ fn audit_expr(expr: &Expr, errors: &mut Vec<CompileError>) {
         Expr::StructLiteral { fields, .. } => {
             fields.iter().for_each(|(_, e)| audit_expr(e, errors))
         }
-        Expr::DefineType { .. }
-        | Expr::Literal { .. }
-        | Expr::Range { .. }
-        | Expr::Variable { .. }
-        | Expr::Unit
-        | Expr::RuntimeData(_)
-        | Expr::RuntimeList { .. }
-        | Expr::RuntimeMap { .. }
-        | Expr::RuntimeStruct { .. } => {}
+        Expr::DefineType { .. } | Expr::Literal { .. } | Expr::Variable { .. } | Expr::Unit => {}
     }
 }
 
@@ -569,19 +561,7 @@ impl<'a> Checker<'a> {
         scope: usize,
     ) -> Result<DataType, CompileError> {
         match expr {
-            Expr::Literal { value, .. } | Expr::RuntimeData(value) => Ok(literal_type(value)),
-            Expr::RuntimeList { data_type, .. } => Ok(DataType::List {
-                element_type: Box::new(data_type.clone()),
-            }),
-            Expr::RuntimeMap {
-                key_type,
-                value_type,
-                ..
-            } => Ok(DataType::Map {
-                key_type: Box::new(key_type.clone()),
-                value_type: Box::new(value_type.clone()),
-            }),
-            Expr::RuntimeStruct { type_name, .. } => Ok(DataType::TypeRef(type_name.clone())),
+            Expr::Literal { value, .. } => Ok(literal_type(value)),
             Expr::Unit => Ok(DataType::Unit),
 
             Expr::Program {
@@ -639,7 +619,6 @@ impl<'a> Checker<'a> {
                 data,
                 span,
             } => self.map_literal(key_type, value_type, data, *span, scope),
-            Expr::Range { start, end, span } => Self::range(start, end, *span),
 
             Expr::Call { .. } => self.call(expr, scope),
             Expr::MethodCall {

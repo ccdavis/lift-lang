@@ -581,9 +581,7 @@ impl<'a, 'b, M: Module> FnCtx<'a, 'b, M> {
     pub(super) fn compile(&mut self, expr: &Expr) -> Result<Operand, CompileError> {
         let span = expr.span();
         match expr {
-            Expr::Literal { value, .. } | Expr::RuntimeData(value) => {
-                self.compile_literal(value, span)
-            }
+            Expr::Literal { value, .. } => self.compile_literal(value, span),
             Expr::BinaryExpr {
                 left, op, right, ..
             } => self.compile_binary(left, op, right, span),
@@ -631,7 +629,6 @@ impl<'a, 'b, M: Module> FnCtx<'a, 'b, M> {
                 args,
                 ..
             } => self.compile_method_call(receiver, method_name, *fn_index, args, span),
-            Expr::Range { start, end, .. } => self.compile_range_literal(start, end, span),
             Expr::StructLiteral {
                 type_name, fields, ..
             } => self.compile_struct_literal(type_name, fields, span),
@@ -655,9 +652,6 @@ impl<'a, 'b, M: Module> FnCtx<'a, 'b, M> {
             // them (see `compile_functions`) and have no value.
             Expr::DefineFunction { .. } | Expr::DefineType { .. } | Expr::Unit => {
                 Ok(Operand::unit())
-            }
-            Expr::RuntimeList { .. } | Expr::RuntimeMap { .. } | Expr::RuntimeStruct { .. } => {
-                self.fail(span, "interpreter runtime values cannot be compiled")
             }
         }
     }

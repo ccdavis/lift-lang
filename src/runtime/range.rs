@@ -7,7 +7,7 @@
 
 use std::io::Write;
 
-use super::output::with_stdout;
+use super::output::output_value;
 use super::{runtime_error, REFCOUNT_UNDERFLOW};
 
 /// Runtime representation of a range.
@@ -130,5 +130,5 @@ pub unsafe extern "C" fn lift_range_eq(a: *const LiftRange, b: *const LiftRange)
 pub unsafe extern "C" fn lift_output_range(range: *const LiftRange) {
     // SAFETY: live range (contract).
     let r = unsafe { range_ref(range) };
-    with_stdout(|out| write!(out, "{}..{} ", r.start, r.end));
+    output_value(|out| write!(out, "{}..{}", r.start, r.end));
 }

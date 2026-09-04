@@ -13,13 +13,12 @@
 //! failed; the interpreter prints nothing itself, the CLI reports it once.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::rc::Rc;
 
 use crate::semantic::{analyze, offset_to_line_col, CompileError};
 use crate::symboltable::SymbolTable;
-use crate::syntax::{
-    DataType, Expr, Function, KeyData, KeywordArg, LiteralData, Operator, Param, Span,
-};
+use crate::syntax::{DataType, Expr, Function, KeyData, KeywordArg, Operator, Param, Span};
 use crate::value::{self, Closure, Frame, StructValue, Value};
 
 /// The deepest chain of Lift calls the interpreter allows. Past it a call
@@ -207,7 +206,6 @@ impl Run<'_> {
 
             Expr::ListLiteral { data, .. } => self.eval_list_literal(data, frame),
             Expr::MapLiteral { data, .. } => self.eval_map_literal(data, frame),
-            Expr::Range { start, end, span } => range_literal(start, end, *span),
 
             Expr::StructLiteral {
                 type_name, fields, ..
@@ -250,13 +248,6 @@ impl Run<'_> {
             Expr::Lambda {
                 value, environment, ..
             } => Ok(Value::Fn(self.closure(value, *environment, frame))),
-
-            // Runtime forms of the old `Expr`-valued interpreter; the parser
-            // and analyser never produce them.
-            Expr::RuntimeData(_)
-            | Expr::RuntimeList { .. }
-            | Expr::RuntimeMap { .. }
-            | Expr::RuntimeStruct { .. } => Err(runtime_node()),
         }
     }
 
@@ -489,16 +480,19 @@ impl Run<'_> {
     /// `output(a, b, ...)`: each value is printed as soon as it is evaluated,
     /// so anything before a failing argument still appears.
     ///
-    /// Every value is followed by a space, the line by a newline. That
-    /// trailing space is what the JIT runtime prints today, and the two
-    /// backends must agree byte for byte; drop it here when the runtime does
-    /// (docs/SEMANTICS.md asks for single spaces between values only).
+    /// Values are separated by single spaces and the line ends with a
+    /// newline (docs/SEMANTICS.md); the JIT runtime prints the same bytes.
     fn eval_output(&mut self, data: &[Expr], frame: &Rc<Frame>) -> EvalResult {
-        for expr in data {
+        for (i, expr) in data.iter().enumerate() {
             let value = self.eval(expr, frame)?;
-            print!("{value} ");
+            write_stdout(|out| {
+                if i > 0 {
+                    write!(out, " ")?;
+                }
+                write!(out, "{value}")
+            });
         }
-        println!();
+        write_stdout(|out| writeln!(out));
         Ok(Value::Unit)
     }
 
@@ -681,11 +675,19 @@ fn arity_mismatch(name: &str, expected: usize, got: usize, span: Span) -> Box<Ru
 }
 
 #[cold]
-fn runtime_node() -> Box<RuntimeError> {
-    err(
-        "internal error: runtime data node in a program tree",
-        Span::NONE,
-    )
+/// Write to stdout under its lock. A closed pipe (`lift prog.lt | head`) ends
+/// the program quietly, as the JIT runtime does; any other write failure is
+/// fatal.
+pub fn write_stdout(f: impl FnOnce(&mut std::io::StdoutLock<'static>) -> std::io::Result<()>) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = f(&mut out).and_then(|()| out.flush()) {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        eprintln!("could not write to stdout: {e}");
+        std::process::exit(1);
+    }
 }
 
 /// The value of the variable at `index`.
@@ -702,15 +704,6 @@ fn unbound(name: &str, span: Span) -> Box<RuntimeError> {
         format!("internal error: variable '{name}' has no value"),
         span,
     )
-}
-
-/// A `Range` node with literal bounds (the grammar builds ranges as the `..`
-/// operator instead, but the node is a valid tree).
-fn range_literal(start: &LiteralData, end: &LiteralData, span: Span) -> EvalResult {
-    match (start, end) {
-        (LiteralData::Int(start), LiteralData::Int(end)) => Ok(Value::Range(*start, *end)),
-        _ => Err(err("internal error: range bounds must be integers", span)),
-    }
 }
 
 /// Arrange keyword arguments in the order of `params`. `receiver`, when

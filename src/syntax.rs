@@ -16,7 +16,6 @@ function-call := IDENTIFIER "(" <arg-list> ")"
 arg-list := EPSILON
           | <expr> ("," <expr
 */
-use std::collections::HashMap;
 use std::fmt::Debug;
 use std::rc::Rc;
 
@@ -109,7 +108,6 @@ impl Expr {
             | Expr::Literal { span, .. }
             | Expr::MapLiteral { span, .. }
             | Expr::ListLiteral { span, .. }
-            | Expr::Range { span, .. }
             | Expr::StructLiteral { span, .. }
             | Expr::FieldAccess { span, .. }
             | Expr::FieldAssign { span, .. }
@@ -127,11 +125,7 @@ impl Expr {
             | Expr::While { span, .. }
             | Expr::Index { span, .. }
             | Expr::Len { span, .. } => *span,
-            Expr::Unit
-            | Expr::RuntimeData(_)
-            | Expr::RuntimeList { .. }
-            | Expr::RuntimeMap { .. }
-            | Expr::RuntimeStruct { .. } => Span::NONE,
+            Expr::Unit => Span::NONE,
         }
     }
 
@@ -189,15 +183,8 @@ impl Expr {
                 f(expr);
                 f(index);
             }
-            Expr::Literal { .. }
-            | Expr::Range { .. }
-            | Expr::Variable { .. }
-            | Expr::DefineType { .. }
-            | Expr::Unit
-            | Expr::RuntimeData(_)
-            | Expr::RuntimeList { .. }
-            | Expr::RuntimeMap { .. }
-            | Expr::RuntimeStruct { .. } => {}
+            Expr::Literal { .. } | Expr::Variable { .. } | Expr::DefineType { .. } | Expr::Unit => {
+            }
         }
     }
 }
@@ -590,33 +577,10 @@ pub enum Expr {
         data: Vec<Expr>,
         span: Span,
     },
-    Range {
-        start: LiteralData,
-        end: LiteralData,
-        span: Span,
-    },
-
-    // Special case for values accessed and changed during runtime in the interpreter; we
-    // may wish to change the hashtable for Map or expand how data is physically represented
-    // in memory during execution.
-    RuntimeData(LiteralData),
-    RuntimeList {
-        data_type: DataType,
-        data: Vec<Expr>,
-    },
-    RuntimeMap {
-        key_type: DataType,
-        value_type: DataType,
-        data: HashMap<KeyData, Expr>,
-    },
     StructLiteral {
         type_name: String,
         fields: Vec<(String, Expr)>, // field_name -> value expression
         span: Span,
-    },
-    RuntimeStruct {
-        type_name: String,
-        fields: HashMap<String, Expr>, // field_name -> runtime value
     },
     FieldAccess {
         expr: Box<Expr>,
@@ -763,9 +727,6 @@ impl std::fmt::Display for Expr {
                 ..
             } => {
                 write!(f, "{}.{} := {}", expr, field_name, value)
-            }
-            Expr::Range { start, end, .. } => {
-                write!(f, "{}..{}", start, end)
             }
             Expr::Index { expr, index, .. } => {
                 write!(f, "{}[{}]", expr, index)

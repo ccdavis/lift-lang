@@ -6,6 +6,7 @@
 
 use lift_lang::compiler::JITCompiler;
 use lift_lang::grammar;
+use lift_lang::interpreter::write_stdout;
 use lift_lang::interpreter::Interpreter;
 use lift_lang::semantic::{determine_type_with_symbols, CompileError};
 use lift_lang::symboltable::SymbolTable;
@@ -13,6 +14,7 @@ use lift_lang::syntax::{DataType, Expr};
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
 use std::fs;
+use std::io::Write;
 use std::process::ExitCode;
 
 const EXIT_OK: u8 = 0;
@@ -139,7 +141,7 @@ fn interpret_code(code: &str) -> u8 {
     };
     match ast.interpret(&symbols) {
         Ok(result) => {
-            println!("{result}");
+            write_stdout(|out| writeln!(out, "{result}"));
             EXIT_OK
         }
         Err(e) => {
@@ -171,15 +173,15 @@ fn compile_code(code: &str) -> u8 {
             return EXIT_RUNTIME;
         }
     };
-    match result_type {
-        DataType::Int => println!("{result}"),
-        DataType::Flt => println!("{}", f64::from_bits(result as u64)),
-        DataType::Bool => println!("{}", if result != 0 { "true" } else { "false" }),
-        // Heap values print themselves through the runtime's output functions;
-        // everything else has no value to show.
-        DataType::Unsolved | DataType::Unit => println!("Unit"),
-        _ => {}
-    }
+    let shown = match result_type {
+        DataType::Int => result.to_string(),
+        DataType::Flt => f64::from_bits(result as u64).to_string(),
+        DataType::Bool => (if result != 0 { "true" } else { "false" }).to_string(),
+        DataType::Unsolved | DataType::Unit => "Unit".to_string(),
+        // Heap values print themselves through the runtime's output functions.
+        _ => return EXIT_OK,
+    };
+    write_stdout(|out| writeln!(out, "{shown}"));
     EXIT_OK
 }
 
@@ -260,7 +262,7 @@ fn repl() -> u8 {
                 continue 'statements;
             }
             match interpreter.run(&ast, &symbols) {
-                Ok(result) => println!("=> {result}"),
+                Ok(result) => write_stdout(|out| writeln!(out, "=> {result}")),
                 Err(e) => eprintln!("{}", e.display_with_source(&buffer)),
             }
             count += 1;

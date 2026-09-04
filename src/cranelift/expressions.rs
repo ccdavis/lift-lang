@@ -53,22 +53,6 @@ impl<M: Module> FnCtx<'_, '_, M> {
         Ok(self.builder.ins().iconst(self.ptr, ptr as i64))
     }
 
-    /// `start..end` with literal bounds.
-    pub(super) fn compile_range_literal(
-        &mut self,
-        start: &LiteralData,
-        end: &LiteralData,
-        span: Span,
-    ) -> Result<Operand, CompileError> {
-        let (LiteralData::Int(start), LiteralData::Int(end)) = (start, end) else {
-            return self.fail(span, "range bounds must be integers");
-        };
-        let start = self.builder.ins().iconst(types::I64, *start);
-        let end = self.builder.ins().iconst(types::I64, *end);
-        let range = self.call_rt_value(Rt::RangeNew, &[start, end], span)?;
-        Ok(Operand::owned(range, DataType::Range))
-    }
-
     /// A binary operator. `and`/`or` short-circuit; everything else
     /// evaluates both operands (left first) and dispatches on their types:
     /// strings, floats (an `Int` operand is converted), structural equality

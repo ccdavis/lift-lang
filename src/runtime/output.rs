@@ -33,6 +33,25 @@ pub(crate) fn with_stdout(f: impl FnOnce(&mut StdoutLock<'static>) -> io::Result
     }
 }
 
+thread_local! {
+    /// Whether the next value starts a line. `output(a, b)` compiles to one
+    /// `lift_output_*` call per value and a newline; values are separated by
+    /// single spaces with nothing trailing (docs/SEMANTICS.md), so a value
+    /// writes its separator first unless it begins the line.
+    static AT_LINE_START: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Write one output value, preceded by a space unless it starts the line.
+pub(crate) fn output_value(f: impl FnOnce(&mut StdoutLock<'static>) -> io::Result<()>) {
+    let first = AT_LINE_START.with(|c| c.replace(false));
+    with_stdout(|out| {
+        if !first {
+            write!(out, " ")?;
+        }
+        f(out)
+    });
+}
+
 fn output_failed(e: io::Error) -> ! {
     if e.kind() == io::ErrorKind::BrokenPipe {
         // The reader closed the pipe (`lift prog.lt | head`): not an error.
@@ -41,34 +60,34 @@ fn output_failed(e: io::Error) -> ! {
     runtime_error(&format!("could not write to stdout: {e}"))
 }
 
-/// Print an integer followed by a space.
+/// Print an integer as one output value.
 ///
 /// # Safety
 /// Always safe to call.
 #[no_mangle]
 pub unsafe extern "C" fn lift_output_int(value: i64) {
-    with_stdout(|out| write!(out, "{} ", value));
+    output_value(|out| write!(out, "{}", value));
 }
 
-/// Print a float followed by a space.
+/// Print a float as one output value.
 ///
 /// # Safety
 /// Always safe to call.
 #[no_mangle]
 pub unsafe extern "C" fn lift_output_float(value: f64) {
-    with_stdout(|out| write!(out, "{} ", value));
+    output_value(|out| write!(out, "{}", value));
 }
 
-/// Print `true`/`false` followed by a space.
+/// Print `true`/`false` as one output value.
 ///
 /// # Safety
 /// Always safe to call.
 #[no_mangle]
 pub unsafe extern "C" fn lift_output_bool(value: i8) {
-    with_stdout(|out| write!(out, "{} ", if value != 0 { "true" } else { "false" }));
+    output_value(|out| write!(out, "{}", if value != 0 { "true" } else { "false" }));
 }
 
-/// Print a string in single quotes followed by a space.
+/// Print a string in single quotes as one output value.
 ///
 /// # Safety
 /// `ptr` must be a live Lift string.
@@ -76,7 +95,7 @@ pub unsafe extern "C" fn lift_output_bool(value: i8) {
 pub unsafe extern "C" fn lift_output_str(ptr: *const c_char) {
     // SAFETY: live Lift string (contract).
     let s = unsafe { str_view(ptr) };
-    with_stdout(|out| write!(out, "'{}' ", s));
+    output_value(|out| write!(out, "'{}'", s));
 }
 
 /// End the current output line.
@@ -86,6 +105,7 @@ pub unsafe extern "C" fn lift_output_str(ptr: *const c_char) {
 #[no_mangle]
 pub unsafe extern "C" fn lift_output_newline() {
     with_stdout(|out| writeln!(out));
+    AT_LINE_START.with(|c| c.set(true));
 }
 
 /// Format a list inline (without trailing space) for nested collections.
@@ -190,32 +210,32 @@ unsafe fn format_value_inline(out: &mut StdoutLock<'_>, val: i64, type_tag: i8) 
     }
 }
 
-/// Print a list followed by a space.
+/// Print a list as one output value.
 ///
 /// # Safety
 /// `ptr` must be a live list.
 #[no_mangle]
 pub unsafe extern "C" fn lift_output_list(ptr: *const LiftList) {
     // SAFETY: forwarded contract.
-    with_stdout(|out| unsafe { format_list_inline(out, ptr) }.and_then(|()| write!(out, " ")));
+    output_value(|out| unsafe { format_list_inline(out, ptr) });
 }
 
-/// Print a map followed by a space.
+/// Print a map as one output value.
 ///
 /// # Safety
 /// `ptr` must be a live map.
 #[no_mangle]
 pub unsafe extern "C" fn lift_output_map(ptr: *const LiftMap) {
     // SAFETY: forwarded contract.
-    with_stdout(|out| unsafe { format_map_inline(out, ptr) }.and_then(|()| write!(out, " ")));
+    output_value(|out| unsafe { format_map_inline(out, ptr) });
 }
 
-/// Print a struct followed by a space.
+/// Print a struct as one output value.
 ///
 /// # Safety
 /// `s` must be a live struct.
 #[no_mangle]
 pub unsafe extern "C" fn lift_output_struct(s: *const LiftStruct) {
     // SAFETY: forwarded contract.
-    with_stdout(|out| unsafe { format_struct_inline(out, s) }.and_then(|()| write!(out, " ")));
+    output_value(|out| unsafe { format_struct_inline(out, s) });
 }

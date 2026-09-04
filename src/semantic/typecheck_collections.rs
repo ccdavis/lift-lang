@@ -107,19 +107,4 @@ impl Checker<'_> {
             value_type: Box::new(inferred_value),
         })
     }
-
-    /// `start..end` — range literals are integer-bounded.
-    pub(crate) fn range(
-        start: &LiteralData,
-        end: &LiteralData,
-        span: Span,
-    ) -> Result<DataType, CompileError> {
-        match (start, end) {
-            (LiteralData::Int(_), LiteralData::Int(_)) => Ok(DataType::Range),
-            _ => Err(CompileError::typecheck(
-                "Range literals must have integer bounds",
-                span,
-            )),
-        }
-    }
 }
