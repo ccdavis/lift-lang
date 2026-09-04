@@ -20,11 +20,23 @@ npm run test           # run corpus tests (tests added under test/corpus/)
 
 ## Coverage
 
-The grammar parses 106 of the 108 programs in `../tests/*.lt`. The two
-exceptions are not grammar gaps: `test_repl.lt` is annotated REPL-session
-documentation rather than a single program, and `test_needs_annotation.lt`
-uses an untyped lambda parameter (`Lambda(x)`), which is a parse error in Lift
-itself.
+The grammar parses 106 of the 107 programs in `../tests/*.lt` (checked by
+compiling `src/parser.c` to a shared library and parsing every file with the
+tree-sitter Python bindings, looking for `ERROR`/`MISSING` nodes). The one
+exception is not a grammar gap: `test_needs_annotation_error.lt` uses an
+untyped lambda parameter (`Lambda(x)`), which is a parse error in Lift itself.
+(The annotated REPL transcript that used to live in `tests/` is now
+`../docs/examples/repl_session.lt.txt` and is not a program.)
+
+## Highlight query order
+
+`queries/highlights.scm` starts with the generic `(identifier) @variable` and
+puts the specific rules after it. Every consumer keeps the *last* pattern that
+captures a node — tree-sitter-highlight (the `tree-sitter highlight` CLI, used
+by Zed-style integrations), Helix ("the last matching pattern (and the
+innermost node) wins") and Neovim/nvim-treesitter ("matches in the bottom will
+override queries that are above of them") — so the fallback must come first.
+One file therefore serves all of them; there is no Neovim-specific copy.
 
 ## Editor setup (Neovim example)
 

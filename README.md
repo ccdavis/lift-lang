@@ -110,7 +110,7 @@ use it.
   grammar and highlight queries. Point the editor's LSP config at `lift-lsp`.
 
 ```bash
-scripts/lsp_smoke.sh   # smoke-test the server over stdio
+cargo test --test lsp_tests   # drive the server in-process: diagnostics, completion, hover, definition
 ```
 
 ## Documentation
