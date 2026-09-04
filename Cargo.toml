@@ -2,6 +2,10 @@
 name = "lift-lang"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.85"
+description = "Lift: a statically typed, expression-based language with a tree-walking interpreter, a Cranelift JIT compiler and a language server"
+license = "MIT"
+repository = "https://github.com/ccdavis/lift-lang"
 # Keep `cargo run` (no --bin) pointing at the interpreter/JIT binary now that
 # the optional `lift-lsp` binary also exists.
 default-run = "lift-lang"
@@ -9,8 +13,9 @@ default-run = "lift-lang"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-lalrpop = "0.20.0"
-lalrpop-util = "0.20.0"
+# Only the parser *runtime* is needed at run time; the generator is a
+# build-dependency (see build.rs).
+lalrpop-util = { version = "0.20.0", features = ["lexer"] }
 rustyline = {version = "13.0.0", features = ["derive","custom-bindings"]}
 cranelift = "0.123"
 cranelift-jit = "0.123"
@@ -27,7 +32,7 @@ target-lexicon = "0.12"
 tower-lsp = { version = "0.20", optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std"], optional = true }
 ropey = { version = "1.6", optional = true }
-dashmap = { version = "5.5", optional = true }
+dashmap = { version = "6", optional = true }
 
 [features]
 default = ["lsp"]

@@ -8,7 +8,7 @@ function test_complex_scoping(): Int {
     {
         // Nested scope
         let y = [x, x]; // y and x share lists
-        y.len()
+        len(y)
     };
     // y is released here, but x survives
     

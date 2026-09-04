@@ -28,6 +28,8 @@ pub const DEBUG: bool = false;
 
 #[derive(Clone, Debug)]
 pub enum CompileErrorType {
+    /// The source could not be parsed.
+    Parse,
     Structure,
     Name,
     TypeCheck,
@@ -36,6 +38,7 @@ pub enum CompileErrorType {
 impl CompileErrorType {
     pub fn name(&self) -> String {
         match self {
+            CompileErrorType::Parse => "Parse Error",
             CompileErrorType::TypeCheck => "Type check Error",
             CompileErrorType::Name => "Name Error",
             CompileErrorType::Structure => "Structure Error",
@@ -75,6 +78,41 @@ impl CompileError {
             error_type: CompileErrorType::TypeCheck,
             span: span.into(),
             msg: msg.to_string(),
+        }
+    }
+
+    /// Convert a LALRPOP parse error into a positioned compile error, so the
+    /// CLI, REPL and language server report syntax errors exactly like every
+    /// other error. Errors raised from grammar actions (`User`) carry their
+    /// own span; the other variants carry byte offsets.
+    pub fn from_parse_error<T: std::fmt::Display>(
+        e: &lalrpop_util::ParseError<usize, T, crate::syntax::ParseUserError>,
+    ) -> Self {
+        use lalrpop_util::ParseError;
+        let (span, msg) = match e {
+            ParseError::InvalidToken { location } => {
+                (Span(*location, *location), "invalid token".to_string())
+            }
+            ParseError::UnrecognizedEof { location, expected } => (
+                Span(*location, *location),
+                format!("unexpected end of input{}", expected_list(expected)),
+            ),
+            ParseError::UnrecognizedToken {
+                token: (start, tok, end),
+                expected,
+            } => (
+                Span(*start, *end),
+                format!("unexpected token `{tok}`{}", expected_list(expected)),
+            ),
+            ParseError::ExtraToken {
+                token: (start, tok, end),
+            } => (Span(*start, *end), format!("extra token `{tok}`")),
+            ParseError::User { error } => (error.span, error.message.to_string()),
+        };
+        Self {
+            error_type: CompileErrorType::Parse,
+            span,
+            msg,
         }
     }
 
@@ -118,6 +156,16 @@ impl CompileError {
             self.error_type.name(),
             self.msg
         )
+    }
+}
+
+/// The "; expected one of: …" suffix for a parse error, or nothing when the
+/// parser has no suggestions.
+fn expected_list(expected: &[String]) -> String {
+    if expected.is_empty() {
+        String::new()
+    } else {
+        format!("; expected one of: {}", expected.join(", "))
     }
 }
 

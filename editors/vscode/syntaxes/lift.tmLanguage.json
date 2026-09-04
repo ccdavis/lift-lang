@@ -41,7 +41,7 @@
       "patterns": [
         {
           "name": "keyword.control.lift",
-          "match": "\\b(if|else|while|return)\\b"
+          "match": "\\b(if|else|while)\\b"
         },
         {
           "name": "keyword.declaration.lift",
@@ -59,7 +59,7 @@
     },
     "types": {
       "name": "support.type.lift",
-      "match": "\\b(Int|Flt|Str|Bool|Unit|List|Map|Set|Fn)\\b"
+      "match": "\\b(Int|Flt|Str|Bool|Unit|Range|List|Map|Fn)\\b"
     },
     "constants": {
       "name": "constant.language.lift",

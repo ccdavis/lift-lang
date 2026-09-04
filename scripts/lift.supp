@@ -1,5 +1,5 @@
 # Valgrind suppression file for Lift language
-# Usage: valgrind --suppressions=lift.supp ./target/release/lift-lang ...
+# Usage: valgrind --suppressions=scripts/lift.supp ./target/release/lift-lang ...
 
 # Cranelift JIT memory - intentionally not freed (JIT code storage)
 # This is the only expected leak - all string memory is now properly managed

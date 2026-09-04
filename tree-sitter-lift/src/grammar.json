@@ -1559,14 +1559,6 @@
         {
           "type": "SYMBOL",
           "name": "struct_type"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "enum_type"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "range_type"
         }
       ]
     },
@@ -1632,81 +1624,6 @@
         }
       ]
     },
-    "enum_type": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "("
-        },
-        {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "SEQ",
-              "members": [
-                {
-                  "type": "SYMBOL",
-                  "name": "identifier"
-                },
-                {
-                  "type": "REPEAT",
-                  "content": {
-                    "type": "SEQ",
-                    "members": [
-                      {
-                        "type": "STRING",
-                        "value": ","
-                      },
-                      {
-                        "type": "SYMBOL",
-                        "name": "identifier"
-                      }
-                    ]
-                  }
-                },
-                {
-                  "type": "CHOICE",
-                  "members": [
-                    {
-                      "type": "STRING",
-                      "value": ","
-                    },
-                    {
-                      "type": "BLANK"
-                    }
-                  ]
-                }
-              ]
-            },
-            {
-              "type": "BLANK"
-            }
-          ]
-        },
-        {
-          "type": "STRING",
-          "value": ")"
-        }
-      ]
-    },
-    "range_type": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "SYMBOL",
-          "name": "_literal"
-        },
-        {
-          "type": "STRING",
-          "value": "to"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "_literal"
-        }
-      ]
-    },
     "_type": {
       "type": "CHOICE",
       "members": [
@@ -1721,10 +1638,6 @@
         {
           "type": "SYMBOL",
           "name": "map_type"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "set_type"
         },
         {
           "type": "SYMBOL",
@@ -1832,6 +1745,10 @@
         {
           "type": "STRING",
           "value": "Unit"
+        },
+        {
+          "type": "STRING",
+          "value": "Range"
         }
       ]
     },
@@ -1870,23 +1787,6 @@
         {
           "type": "STRING",
           "value": "to"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "_type"
-        }
-      ]
-    },
-    "set_type": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "Set"
-        },
-        {
-          "type": "STRING",
-          "value": "of"
         },
         {
           "type": "SYMBOL",

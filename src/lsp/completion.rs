@@ -25,7 +25,8 @@ use crate::syntax::{BuiltinMethod, DataType};
 
 const KEYWORDS: &[&str] = &[
     "let", "var", "function", "if", "else", "while", "type", "output", "len", "and", "or", "not",
-    "cpy", "struct", "return", "List", "Map", "Set", "of", "to", "true", "false", "Lambda",
+    "cpy", "struct", "self", "List", "Map", "Range", "Fn", "Int", "Flt", "Str", "Bool", "Unit",
+    "of", "to", "true", "false", "Lambda",
 ];
 
 /// Completion items derived from one analysis of a document.

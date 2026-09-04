@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt, clippy, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Unit and integration tests
+        run: cargo test
+      - name: Interpreter / compiler agreement on the corpus
+        run: scripts/validate_compiler.sh
+      - name: Interpreter-only build
+        run: cargo build --no-default-features
+
+  memory:
+    name: valgrind on compiled programs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y valgrind
+      - run: cargo build --release
+      - name: Leak check
+        run: |
+          for f in tests/test_refcount_basic.lt tests/test_hof_capture.lt tests/test_string_methods.lt; do
+            LIFT_BINARY=target/release/lift-lang scripts/valgrind_check.sh "$f" 2>&1 | tee /tmp/vg.log
+            grep -q "ERROR SUMMARY: 0 errors" /tmp/vg.log
+            grep -q "definitely lost: 0 bytes" /tmp/vg.log
+          done

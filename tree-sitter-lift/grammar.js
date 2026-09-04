@@ -214,19 +214,14 @@ module.exports = grammar({
     _type_rhs: $ => choice(
       $._type,
       $.struct_type,
-      $.enum_type,
-      $.range_type,
     ),
 
     struct_type: $ => seq('struct', '(', sepBy(',', $.parameter), ')'),
-    enum_type: $ => seq('(', sepBy(',', $.identifier), ')'),
-    range_type: $ => seq($._literal, 'to', $._literal),
 
     _type: $ => choice(
       $.primitive_type,
       $.list_type,
       $.map_type,
-      $.set_type,
       $.function_type,
       $.type_reference,
     ),
@@ -241,10 +236,9 @@ module.exports = grammar({
       field('return_type', $._type),
     ),
 
-    primitive_type: $ => choice('Int', 'Flt', 'Str', 'Bool', 'Unit'),
+    primitive_type: $ => choice('Int', 'Flt', 'Str', 'Bool', 'Unit', 'Range'),
     list_type: $ => seq('List', 'of', $._type),
     map_type: $ => seq('Map', 'of', $._type, 'to', $._type),
-    set_type: $ => seq('Set', 'of', $._type),
 
     // A reference to a user-defined type, e.g. `Person`. Wraps an identifier
     // so highlight queries can colour it as a type. Keyword extraction (via

@@ -9,15 +9,15 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-SUPP_FILE="$PROJECT_DIR/lift.supp"
+SUPP_FILE="$SCRIPT_DIR/lift.supp"
 
-# Build release if needed
-if [ ! -f "$PROJECT_DIR/target/release/lift-lang" ]; then
+# Always build, so the binary matches the sources (a stale binary silently
+# checks the wrong code). Override with LIFT_BINARY=path to use another build.
+if [ -z "${LIFT_BINARY:-}" ]; then
     echo "Building release binary..."
-    cargo build --release --manifest-path "$PROJECT_DIR/Cargo.toml"
+    cargo build --release --quiet --manifest-path "$PROJECT_DIR/Cargo.toml" || exit 1
+    LIFT_BINARY="$PROJECT_DIR/target/release/lift-lang"
 fi
-
-LIFT_BINARY="$PROJECT_DIR/target/release/lift-lang"
 
 if [ -z "$1" ]; then
     echo "Usage: $0 <lift_file.lt>"

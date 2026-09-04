@@ -46,7 +46,7 @@ echo ""
 # Build Lift in release mode
 echo "Building Lift (release mode)..."
 cd "$PROJECT_ROOT"
-cargo build --release --quiet 2>&1 | grep -v "warning:" || true
+cargo build --release --quiet || { echo "build failed"; exit 1; }
 echo -e "${GREEN}Build complete${NC}"
 echo ""
 
@@ -75,7 +75,7 @@ run_benchmark() {
     local cmd="$2"
     local color="$3"
 
-    echo -e "${color}Testing: $name${NC}"
+    echo -e "${color}Testing: $name${NC}" >&2
 
     local total_time=0
     local times=()
@@ -91,7 +91,7 @@ run_benchmark() {
         times+=($elapsed)
         total_time=$((total_time + elapsed))
 
-        echo -e "  Run $i: ${elapsed}ms"
+        echo -e "  Run $i: ${elapsed}ms" >&2
     done
 
     # Calculate average
@@ -105,8 +105,8 @@ run_benchmark() {
         if [ $time -gt $max ]; then max=$time; fi
     done
 
-    echo -e "${color}  Average: ${avg}ms  (min: ${min}ms, max: ${max}ms)${NC}"
-    echo ""
+    echo -e "${color}  Average: ${avg}ms  (min: ${min}ms, max: ${max}ms)${NC}" >&2
+    echo "" >&2
 
     # Return average for comparison
     echo $avg

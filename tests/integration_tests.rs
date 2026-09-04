@@ -688,7 +688,7 @@ fn test_lt_file_type_error() {
 #[test]
 fn test_lt_file_needs_annotation() {
     // This file should fail because it needs type annotation
-    let result = run_lift_file("tests/test_needs_annotation.lt");
+    let result = run_lift_file("tests/test_needs_annotation_error.lt");
     assert!(result.is_err());
 }
 

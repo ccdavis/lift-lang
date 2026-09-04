@@ -64,7 +64,7 @@ install_bins() {
     return 0
   fi
   # `lsp` is a default feature, so this installs both binaries to ~/.cargo/bin.
-  cargo install --path . --force
+  cargo install --path . --locked
   case ":$PATH:" in
     *":$HOME/.cargo/bin:"*) ;;
     *) warn "\$HOME/.cargo/bin is not on your PATH — add it so lift-lang/lift-lsp are found." ;;
@@ -82,7 +82,7 @@ install_vscode() {
     cd editors/vscode
     [ -d node_modules ] || npm install
     npm run compile
-    npx --yes @vscode/vsce package --skip-license --allow-missing-repository -o lift-lang.vsix
+    npx vsce package --skip-license --allow-missing-repository -o lift-lang.vsix
     if have code; then
       code --install-extension lift-lang.vsix --force
       info "VS Code extension installed. Reload VS Code and open a .lt file."
@@ -124,7 +124,10 @@ install_neovim() {
 }
 
 # ---------------------------------------------------------------------------
-[ "$DO_BINS" -eq 1 ]   && install_bins
-[ "$DO_VSCODE" -eq 1 ] && install_vscode
-[ "$DO_NEOVIM" -eq 1 ] && install_neovim
+# Each step is independent: a failure in one is reported and the rest still run.
+STATUS=0
+if [ "$DO_BINS" -eq 1 ];   then install_bins   || { warn "binaries step failed";  STATUS=1; }; fi
+if [ "$DO_VSCODE" -eq 1 ]; then install_vscode || { warn "VS Code step failed";   STATUS=1; }; fi
+if [ "$DO_NEOVIM" -eq 1 ]; then install_neovim || { warn "Neovim step failed";    STATUS=1; }; fi
 info "Done."
+exit "$STATUS"

@@ -34,7 +34,7 @@ function Distance.to_miles(): Distance {
 };
 
 // Percentage methods
-function Percentage.of(amount: Flt): Flt {
+function Percentage.portion(amount: Flt): Flt {
     amount * (self / 100.0)
 };
 
@@ -69,14 +69,14 @@ output('1609.34m to miles:', dist2.to_miles());    // ~1.0
 
 // Test percentage calculations
 let pct1: Percentage = 50.0;
-output('50% of 100:', pct1.of(amount: 100.0));     // 50.0
+output('50% of 100:', pct1.portion(amount: 100.0));     // 50.0
 output('50% as decimal:', pct1.as_decimal());      // 0.5
 
 let pct2: Percentage = 25.0;
-output('25% of 200:', pct2.of(amount: 200.0));     // 50.0
+output('25% of 200:', pct2.portion(amount: 200.0));     // 50.0
 
 let pct3: Percentage = 10.0;
-output('10% of 80:', pct3.of(amount: 80.0));       // 8.0
+output('10% of 80:', pct3.portion(amount: 80.0));       // 8.0
 
 // Test chaining
 let angle6: Angle = 30.0;

@@ -21,7 +21,6 @@
   "struct"
   "List"
   "Map"
-  "Set"
   "Fn"
   "of"
   "to"

@@ -11,7 +11,7 @@ This directory contains test programs written in the Lift language (.lt files).
 ### Type Checking Tests  
 - `test_typechecker.lt` - Basic type checking examples with variables and expressions
 - `test_type_error.lt` - Demonstrates a type error (trying to add string and int)
-- `test_needs_annotation.lt` - Shows when explicit type annotations are required
+- `test_needs_annotation_error.lt` - Shows when explicit type annotations are required
 - `type_checking_examples.lt` - Various type checking scenarios including functions
 
 ### Demo Programs
