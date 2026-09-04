@@ -12,10 +12,13 @@ backends. Each item is pinned by tests that run in both modes.
 | `and` / `or` | Short-circuit: the right operand is evaluated only when it can affect the result. |
 | Argument evaluation | Call arguments are evaluated in source order, then bound to parameters by name. |
 | Keyword arguments | Every call names its arguments. Unknown, duplicate and missing names are compile errors. Calls through an `Fn`-typed value are positional, since `Fn` types carry no names. |
+| Methods | A method body may not declare a `self` parameter; `self` is implicit. Built-in method arguments are checked by name and type like user methods. |
 | Numeric types | `Int` and `Flt` mix only inside arithmetic and comparison operators, where the result is `Flt`. They never convert implicitly at a `let`, parameter, return, field or collection boundary. |
 | Valueless expressions | `if` without `else`, `while`, `output`, assignment, and function/type definitions have type `Unit`. A `Unit` value cannot be bound with `let`, passed as an argument, returned from a function whose declared type is not `Unit`, or stored in a collection. |
+| `if` without `else` | Its `then` branch must itself have type `Unit`; an `if` that produces a value needs an `else`. |
 | Closures | A closure or nested function may capture only immutable (`let`) bindings and parameters. Capturing a `let var` binding is a compile error; copy it into an immutable `let` first. Captures are therefore by value and by reference at once. |
 | Structs | Struct values have reference semantics: `let b = a` makes `b` and `a` the same struct, and a field assignment through either is visible through both. Mutability (`let var`) governs the binding, not the value. |
+| `cpy` parameters | `cpy` makes the parameter binding mutable inside the function. It does not deep-copy: a `cpy` struct parameter still shares the caller's struct. |
 | Struct types | Nominal: two struct types with identical fields are different types. |
 | Equality | `=` and `<>` are structural for every type: numbers, strings, booleans, ranges, lists, maps and structs (structs compare field by field). |
 | Ordering | `<`, `<=`, `>`, `>=` are defined for `Int` and `Flt` only. |
