@@ -137,6 +137,72 @@ impl Expr {
             | Expr::RuntimeStruct { .. } => Span::NONE,
         }
     }
+
+    /// Call `f` on each immediate syntactic child of this node, in source
+    /// order: the statements of a block, the operands of an operator, the
+    /// value of a `let`, the arguments of a call (receiver first), the body
+    /// of a lambda, and so on. Leaves and the runtime value kinds have no
+    /// children. The AST walkers in the backends are built on this so that
+    /// a new `Expr` variant only has to be described here.
+    pub fn for_each_child<'e>(&'e self, f: &mut dyn FnMut(&'e Expr)) {
+        match self {
+            Expr::Program { body, .. }
+            | Expr::Block { body, .. }
+            | Expr::Output { data: body, .. } => {
+                body.iter().for_each(f);
+            }
+            Expr::ListLiteral { data, .. } => data.iter().for_each(f),
+            Expr::MapLiteral { data, .. } => data.iter().for_each(|(_, v)| f(v)),
+            Expr::StructLiteral { fields, .. } => fields.iter().for_each(|(_, v)| f(v)),
+            Expr::FieldAccess { expr, .. }
+            | Expr::UnaryExpr { expr, .. }
+            | Expr::Len { expr, .. }
+            | Expr::Assign { value: expr, .. }
+            | Expr::Let { value: expr, .. }
+            | Expr::DefineFunction { value: expr, .. } => f(expr),
+            Expr::FieldAssign { expr, value, .. } => {
+                f(expr);
+                f(value);
+            }
+            Expr::BinaryExpr { left, right, .. } => {
+                f(left);
+                f(right);
+            }
+            Expr::Call { args, .. } => args.iter().for_each(|a| f(&a.value)),
+            Expr::MethodCall { receiver, args, .. } => {
+                f(receiver);
+                args.iter().for_each(|a| f(&a.value));
+            }
+            Expr::Lambda { value, .. } => f(&value.body),
+            Expr::If {
+                cond,
+                then,
+                final_else,
+                ..
+            } => {
+                f(cond);
+                f(then);
+                f(final_else);
+            }
+            Expr::While { cond, body, .. } => {
+                f(cond);
+                f(body);
+            }
+            Expr::Index { expr, index, .. } => {
+                f(expr);
+                f(index);
+            }
+            Expr::Literal { .. }
+            | Expr::Range { .. }
+            | Expr::Variable { .. }
+            | Expr::DefineType { .. }
+            | Expr::Unit
+            | Expr::RuntimeData(_)
+            | Expr::RuntimeList { .. }
+            | Expr::RuntimeMap { .. }
+            | Expr::RuntimeStruct { .. } => {}
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

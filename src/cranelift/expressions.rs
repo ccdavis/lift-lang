@@ -1,873 +1,475 @@
-// Expression compilation methods for Cranelift code generation
+//! Literals, operators, `if`, `while`, `output` and range literals.
 
-use super::types::VarInfo;
-use super::CodeGenerator;
-use crate::symboltable::SymbolTable;
-use crate::syntax::{DataType, Expr, LiteralData, Operator};
+use super::codegen::FnCtx;
+use super::runtime::Rt;
+use super::types::{Operand, Ownership};
+use crate::semantic::CompileError;
+use crate::syntax::{DataType, Expr, LiteralData, Operator, Span};
 use cranelift::prelude::*;
-use cranelift_codegen::ir::FuncRef;
+use cranelift_codegen::ir::BlockArg;
 use cranelift_module::Module;
-use std::collections::HashMap;
 
-impl<'a, M: Module> CodeGenerator<'a, M> {
+/// Message passed to the runtime when an integer is divided by zero.
+static DIVISION_BY_ZERO: &[u8] = b"Division by zero\0";
+
+impl<M: Module> FnCtx<'_, '_, M> {
+    /// A literal. String literals are interned in the runtime's immortal
+    /// pool while compiling and referenced by address, so no code runs to
+    /// create them; they are borrowed (retain and release are no-ops).
     pub(super) fn compile_literal(
-        builder: &mut FunctionBuilder,
+        &mut self,
         lit: &LiteralData,
-    ) -> Result<Option<Value>, String> {
-        match lit {
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        Ok(match lit {
             LiteralData::Int(i) => {
-                let val = builder.ins().iconst(types::I64, *i);
-                Ok(Some(val))
+                let v = self.builder.ins().iconst(types::I64, *i);
+                Operand::owned(v, DataType::Int)
             }
             LiteralData::Flt(f) => {
-                let val = builder.ins().f64const(*f);
-                Ok(Some(val))
+                let v = self.builder.ins().f64const(*f);
+                Operand::owned(v, DataType::Flt)
             }
             LiteralData::Bool(b) => {
-                let val = builder.ins().iconst(types::I64, if *b { 1 } else { 0 });
-                Ok(Some(val))
+                let v = self.builder.ins().iconst(types::I64, i64::from(*b));
+                Operand::owned(v, DataType::Bool)
             }
-            LiteralData::Str(_s) => {
-                // String literals need access to runtime functions
-                // For now, we'll return an error and handle them in compile_literal_with_runtime
-                Err("String literals require runtime function access - use compile_literal_with_runtime".to_string())
-            }
-        }
-    }
-
-    pub(super) fn compile_literal_with_runtime(
-        builder: &mut FunctionBuilder,
-        lit: &LiteralData,
-        runtime_funcs: &HashMap<String, FuncRef>,
-    ) -> Result<Option<Value>, String> {
-        match lit {
             LiteralData::Str(s) => {
-                // Create a stack slot big enough for the string + null terminator
-                let byte_len = s.len() + 1; // +1 for null terminator
-                let slot =
-                    builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-                        cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                        byte_len as u32,
-                        0,
-                    ));
-
-                // Store each byte of the string in the stack slot
-                for (i, byte) in s.bytes().enumerate() {
-                    let byte_val = builder.ins().iconst(types::I8, byte as i64);
-                    builder.ins().stack_store(byte_val, slot, i as i32);
-                }
-                // Store null terminator
-                let null_byte = builder.ins().iconst(types::I8, 0);
-                builder.ins().stack_store(null_byte, slot, s.len() as i32);
-
-                // Get pointer to the stack slot
-                let str_ptr = builder.ins().stack_addr(types::I64, slot, 0);
-
-                // Call lift_str_literal to get an immortal pooled string
-                // (deduplicated, no refcount overhead)
-                let func_ref = runtime_funcs
-                    .get("lift_str_literal")
-                    .ok_or_else(|| "Runtime function lift_str_literal not found".to_string())?;
-                let inst = builder.ins().call(*func_ref, &[str_ptr]);
-                let result = builder.inst_results(inst)[0];
-
-                Ok(Some(result))
+                let v = self.string_literal(s, span)?;
+                Operand::borrowed(v, DataType::Str)
             }
-            // For non-string literals, use the simpler version
-            _ => Self::compile_literal(builder, lit),
-        }
+        })
     }
 
-    pub(super) fn compile_binary_expr(
-        builder: &mut FunctionBuilder,
+    /// The address of the immortal pooled string with content `s`.
+    pub(super) fn string_literal(&mut self, s: &str, span: Span) -> Result<Value, CompileError> {
+        let c = match std::ffi::CString::new(s) {
+            Ok(c) => c,
+            Err(_) => return self.fail(span, "string literal contains a NUL character"),
+        };
+        // SAFETY: `c` is NUL-terminated UTF-8; the pool outlives the
+        // compiled program (it is cleaned up after execution).
+        let ptr = unsafe { crate::runtime::lift_str_literal(c.as_ptr()) };
+        Ok(self.builder.ins().iconst(self.ptr, ptr as i64))
+    }
+
+    /// `start..end` with literal bounds.
+    pub(super) fn compile_range_literal(
+        &mut self,
+        start: &LiteralData,
+        end: &LiteralData,
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        let (LiteralData::Int(start), LiteralData::Int(end)) = (start, end) else {
+            return self.fail(span, "range bounds must be integers");
+        };
+        let start = self.builder.ins().iconst(types::I64, *start);
+        let end = self.builder.ins().iconst(types::I64, *end);
+        let range = self.call_rt_value(Rt::RangeNew, &[start, end], span)?;
+        Ok(Operand::owned(range, DataType::Range))
+    }
+
+    /// A binary operator. `and`/`or` short-circuit; everything else
+    /// evaluates both operands (left first) and dispatches on their types:
+    /// strings, floats (an `Int` operand is converted), structural equality
+    /// on heap types, integers otherwise. Owned operands are released once
+    /// the result has been computed.
+    pub(super) fn compile_binary(
+        &mut self,
         left: &Expr,
         op: &Operator,
         right: &Expr,
-        symbols: &SymbolTable,
-        runtime_funcs: &HashMap<String, FuncRef>,
-        user_func_refs: &HashMap<String, FuncRef>,
-
-        function_captures: &HashMap<String, Vec<(String, DataType)>>,
-        variables: &mut HashMap<String, VarInfo>,
-    ) -> Result<Option<Value>, String> {
-        use crate::semantic::determine_type_with_symbols;
-        use crate::syntax::DataType;
-
-        // Check the type of the left operand to determine operation type
-        // We must check the original left (before any reordering) to get the correct type
-        let left_type_raw = determine_type_with_symbols(left, symbols, 0);
-        let left_type = left_type_raw.map(|t| Self::resolve_type_alias(&t, symbols));
-
-        // Also check right operand type for better type inference
-        let right_type_raw = determine_type_with_symbols(right, symbols, 0);
-        let right_type = right_type_raw.map(|t| Self::resolve_type_alias(&t, symbols));
-
-        // Determine if this is a string or float operation
-        let is_string_op =
-            matches!(left_type, Some(DataType::Str)) || matches!(right_type, Some(DataType::Str));
-        let is_float_op =
-            matches!(left_type, Some(DataType::Flt)) || matches!(right_type, Some(DataType::Flt));
-
-        if is_string_op {
-            let left_val = Self::compile_expr_static(
-                builder,
-                left,
-                symbols,
-                runtime_funcs,
-                user_func_refs,
-                function_captures,
-                variables,
-            )?
-            .ok_or("String operation requires non-Unit left operand")?;
-            let right_val = Self::compile_expr_static(
-                builder,
-                right,
-                symbols,
-                runtime_funcs,
-                user_func_refs,
-                function_captures,
-                variables,
-            )?
-            .ok_or("String operation requires non-Unit right operand")?;
-
-            match op {
-                Operator::Add => {
-                    // String concatenation
-                    let func_ref = runtime_funcs
-                        .get("lift_str_concat")
-                        .ok_or_else(|| "Runtime function lift_str_concat not found".to_string())?;
-                    let inst = builder.ins().call(*func_ref, &[left_val, right_val]);
-                    let result = builder.inst_results(inst)[0];
-                    // Release temporary string operands (concat borrows, creates new result)
-                    if Self::is_owned_temporary(left) {
-                        Self::emit_release(builder, left_val, &DataType::Str, runtime_funcs)?;
-                    }
-                    if Self::is_owned_temporary(right) {
-                        Self::emit_release(builder, right_val, &DataType::Str, runtime_funcs)?;
-                    }
-                    return Ok(Some(result));
-                }
-                Operator::Eq => {
-                    // String equality
-                    let func_ref = runtime_funcs
-                        .get("lift_str_eq")
-                        .ok_or_else(|| "Runtime function lift_str_eq not found".to_string())?;
-                    let inst = builder.ins().call(*func_ref, &[left_val, right_val]);
-                    let result_i8 = builder.inst_results(inst)[0];
-                    // Extend I8 to I64
-                    let result_i64 = builder.ins().uextend(types::I64, result_i8);
-                    // Release temporary string operands
-                    if Self::is_owned_temporary(left) {
-                        Self::emit_release(builder, left_val, &DataType::Str, runtime_funcs)?;
-                    }
-                    if Self::is_owned_temporary(right) {
-                        Self::emit_release(builder, right_val, &DataType::Str, runtime_funcs)?;
-                    }
-                    return Ok(Some(result_i64));
-                }
-                Operator::Neq => {
-                    // String inequality (not equal)
-                    let func_ref = runtime_funcs
-                        .get("lift_str_eq")
-                        .ok_or_else(|| "Runtime function lift_str_eq not found".to_string())?;
-                    let inst = builder.ins().call(*func_ref, &[left_val, right_val]);
-                    let result_i8 = builder.inst_results(inst)[0];
-                    // Extend I8 to I64
-                    let eq_i64 = builder.ins().uextend(types::I64, result_i8);
-                    // Negate with XOR 1 (0 becomes 1, 1 becomes 0)
-                    let one = builder.ins().iconst(types::I64, 1);
-                    let neq = builder.ins().bxor(eq_i64, one);
-                    // Release temporary string operands
-                    if Self::is_owned_temporary(left) {
-                        Self::emit_release(builder, left_val, &DataType::Str, runtime_funcs)?;
-                    }
-                    if Self::is_owned_temporary(right) {
-                        Self::emit_release(builder, right_val, &DataType::Str, runtime_funcs)?;
-                    }
-                    return Ok(Some(neq));
-                }
-                _ => return Err(format!("Operator {:?} not supported for strings", op)),
-            }
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        if matches!(op, Operator::And | Operator::Or) {
+            return self.compile_short_circuit(left, op, right, span);
         }
 
-        // Handle float operations
-        if is_float_op {
-            let mut left_val = Self::compile_expr_static(
-                builder,
-                left,
-                symbols,
-                runtime_funcs,
-                user_func_refs,
-                function_captures,
-                variables,
-            )?
-            .ok_or("Float operation requires non-Unit left operand")?;
-            let mut right_val = Self::compile_expr_static(
-                builder,
-                right,
-                symbols,
-                runtime_funcs,
-                user_func_refs,
-                function_captures,
-                variables,
-            )?
-            .ok_or("Float operation requires non-Unit right operand")?;
+        let lhs = self.compile_value(left, "the left operand")?;
+        let rhs = self.compile_value(right, "the right operand")?;
+        let l = self.value_of(&lhs, span, "left operand")?;
+        let r = self.value_of(&rhs, span, "right operand")?;
 
-            // Promote Int to Flt if necessary
-            // If left is Int but right is Flt, convert left to Flt
-            if matches!(left_type, Some(DataType::Int)) && matches!(right_type, Some(DataType::Flt))
-            {
-                left_val = builder.ins().fcvt_from_sint(types::F64, left_val);
-            }
-            // If right is Int but left is Flt, convert right to Flt
-            if matches!(right_type, Some(DataType::Int)) && matches!(left_type, Some(DataType::Flt))
-            {
-                right_val = builder.ins().fcvt_from_sint(types::F64, right_val);
-            }
-
-            let result = match op {
-                Operator::Add => builder.ins().fadd(left_val, right_val),
-                Operator::Sub => builder.ins().fsub(left_val, right_val),
-                Operator::Mul => builder.ins().fmul(left_val, right_val),
-                Operator::Div => builder.ins().fdiv(left_val, right_val),
-                Operator::Gt => {
-                    let cmp = builder
-                        .ins()
-                        .fcmp(FloatCC::GreaterThan, left_val, right_val);
-                    builder.ins().uextend(types::I64, cmp)
-                }
-                Operator::Lt => {
-                    let cmp = builder.ins().fcmp(FloatCC::LessThan, left_val, right_val);
-                    builder.ins().uextend(types::I64, cmp)
-                }
-                Operator::Gte => {
-                    let cmp = builder
-                        .ins()
-                        .fcmp(FloatCC::GreaterThanOrEqual, left_val, right_val);
-                    builder.ins().uextend(types::I64, cmp)
-                }
-                Operator::Lte => {
-                    let cmp = builder
-                        .ins()
-                        .fcmp(FloatCC::LessThanOrEqual, left_val, right_val);
-                    builder.ins().uextend(types::I64, cmp)
-                }
-                Operator::Eq => {
-                    let cmp = builder.ins().fcmp(FloatCC::Equal, left_val, right_val);
-                    builder.ins().uextend(types::I64, cmp)
-                }
-                Operator::Neq => {
-                    let cmp = builder.ins().fcmp(FloatCC::NotEqual, left_val, right_val);
-                    builder.ins().uextend(types::I64, cmp)
-                }
-                _ => return Err(format!("Operator {:?} not yet implemented for floats", op)),
+        let structural_eq = Self::structural_eq_fn(&lhs.ty);
+        let result = if matches!(op, Operator::Range) {
+            let range = self.call_rt_value(Rt::RangeNew, &[l, r], span)?;
+            Operand::owned(range, DataType::Range)
+        } else if matches!(op, Operator::Eq | Operator::Neq) && structural_eq.is_some() {
+            let eq = self.call_rt_bool(structural_eq.expect("checked"), &[l, r], span)?;
+            let v = self.bool_or_negation(eq, matches!(op, Operator::Neq));
+            Operand::owned(v, DataType::Bool)
+        } else if matches!(op, Operator::Eq | Operator::Neq)
+            && matches!(lhs.ty, DataType::Fn { .. })
+        {
+            // Closures compare by identity.
+            let cc = if matches!(op, Operator::Eq) {
+                IntCC::Equal
+            } else {
+                IntCC::NotEqual
             };
-            return Ok(Some(result));
-        }
-
-        // Handle struct comparison (only Eq and Neq supported)
-        let is_struct_op = matches!(left_type, Some(DataType::Struct(_)))
-            || matches!(right_type, Some(DataType::Struct(_)));
-        if is_struct_op && matches!(op, Operator::Eq | Operator::Neq) {
-            let left_val = Self::compile_expr_static(
-                builder,
-                left,
-                symbols,
-                runtime_funcs,
-                user_func_refs,
-                function_captures,
-                variables,
-            )?
-            .ok_or("Struct comparison requires non-Unit left operand")?;
-            let right_val = Self::compile_expr_static(
-                builder,
-                right,
-                symbols,
-                runtime_funcs,
-                user_func_refs,
-                function_captures,
-                variables,
-            )?
-            .ok_or("Struct comparison requires non-Unit right operand")?;
-
-            match op {
-                Operator::Eq => {
-                    // Struct equality
-                    let func_ref = runtime_funcs
-                        .get("lift_struct_eq")
-                        .ok_or_else(|| "Runtime function lift_struct_eq not found".to_string())?;
-                    let inst = builder.ins().call(*func_ref, &[left_val, right_val]);
-                    let result_i8 = builder.inst_results(inst)[0];
-                    // Extend I8 to I64
-                    let result_i64 = builder.ins().uextend(types::I64, result_i8);
-                    return Ok(Some(result_i64));
-                }
-                Operator::Neq => {
-                    // Struct inequality (not equal)
-                    let func_ref = runtime_funcs
-                        .get("lift_struct_eq")
-                        .ok_or_else(|| "Runtime function lift_struct_eq not found".to_string())?;
-                    let inst = builder.ins().call(*func_ref, &[left_val, right_val]);
-                    let result_i8 = builder.inst_results(inst)[0];
-                    // Extend I8 to I64
-                    let eq_i64 = builder.ins().uextend(types::I64, result_i8);
-                    // Negate with XOR 1 (0 becomes 1, 1 becomes 0)
-                    let one = builder.ins().iconst(types::I64, 1);
-                    let neq = builder.ins().bxor(eq_i64, one);
-                    return Ok(Some(neq));
-                }
-                _ => return Err(format!("Operator {:?} not supported for structs", op)),
-            }
-        }
-
-        // Handle Range operator
-        if matches!(op, Operator::Range) {
-            let left_val = Self::compile_expr_static(
-                builder,
-                left,
-                symbols,
-                runtime_funcs,
-                user_func_refs,
-                function_captures,
-                variables,
-            )?
-            .ok_or("Range operation requires non-Unit left operand")?;
-            let right_val = Self::compile_expr_static(
-                builder,
-                right,
-                symbols,
-                runtime_funcs,
-                user_func_refs,
-                function_captures,
-                variables,
-            )?
-            .ok_or("Range operation requires non-Unit right operand")?;
-
-            // Call lift_range_new(start, end)
-            let func_ref = runtime_funcs
-                .get("lift_range_new")
-                .ok_or_else(|| "Runtime function lift_range_new not found".to_string())?;
-            let inst = builder.ins().call(*func_ref, &[left_val, right_val]);
-            let range_ptr = builder.inst_results(inst)[0];
-            return Ok(Some(range_ptr));
-        }
-
-        // For integer operations, compile operands and perform integer operations
-        let left_val = Self::compile_expr_static(
-            builder,
-            left,
-            symbols,
-            runtime_funcs,
-            user_func_refs,
-            function_captures,
-            variables,
-        )?
-        .ok_or("Binary operation requires non-Unit left operand")?;
-        let right_val = Self::compile_expr_static(
-            builder,
-            right,
-            symbols,
-            runtime_funcs,
-            user_func_refs,
-            function_captures,
-            variables,
-        )?
-        .ok_or("Binary operation requires non-Unit right operand")?;
-
-        let result = match op {
-            Operator::Add => builder.ins().iadd(left_val, right_val),
-            Operator::Sub => builder.ins().isub(left_val, right_val),
-            Operator::Mul => builder.ins().imul(left_val, right_val),
-            Operator::Div => builder.ins().sdiv(left_val, right_val),
-            Operator::Gt => {
-                let cmp = builder
-                    .ins()
-                    .icmp(IntCC::SignedGreaterThan, left_val, right_val);
-                builder.ins().uextend(types::I64, cmp)
-            }
-            Operator::Lt => {
-                let cmp = builder
-                    .ins()
-                    .icmp(IntCC::SignedLessThan, left_val, right_val);
-                builder.ins().uextend(types::I64, cmp)
-            }
-            Operator::Gte => {
-                let cmp = builder
-                    .ins()
-                    .icmp(IntCC::SignedGreaterThanOrEqual, left_val, right_val);
-                builder.ins().uextend(types::I64, cmp)
-            }
-            Operator::Lte => {
-                let cmp = builder
-                    .ins()
-                    .icmp(IntCC::SignedLessThanOrEqual, left_val, right_val);
-                builder.ins().uextend(types::I64, cmp)
-            }
-            Operator::Eq => {
-                let cmp = builder.ins().icmp(IntCC::Equal, left_val, right_val);
-                builder.ins().uextend(types::I64, cmp)
-            }
-            Operator::Neq => {
-                let cmp = builder.ins().icmp(IntCC::NotEqual, left_val, right_val);
-                builder.ins().uextend(types::I64, cmp)
-            }
-            Operator::And => {
-                // Logical AND: both operands must be non-zero
-                // Convert each operand to boolean (0 or 1), then AND them
-                let zero = builder.ins().iconst(types::I64, 0);
-                let left_bool = builder.ins().icmp(IntCC::NotEqual, left_val, zero);
-                let right_bool = builder.ins().icmp(IntCC::NotEqual, right_val, zero);
-                let result_bool = builder.ins().band(left_bool, right_bool);
-                builder.ins().uextend(types::I64, result_bool)
-            }
-            Operator::Or => {
-                // Logical OR: at least one operand must be non-zero
-                // Convert each operand to boolean (0 or 1), then OR them
-                let zero = builder.ins().iconst(types::I64, 0);
-                let left_bool = builder.ins().icmp(IntCC::NotEqual, left_val, zero);
-                let right_bool = builder.ins().icmp(IntCC::NotEqual, right_val, zero);
-                let result_bool = builder.ins().bor(left_bool, right_bool);
-                builder.ins().uextend(types::I64, result_bool)
-            }
-            _ => return Err(format!("Operator {:?} not yet implemented", op)),
+            let cmp = self.builder.ins().icmp(cc, l, r);
+            let v = self.builder.ins().uextend(types::I64, cmp);
+            Operand::owned(v, DataType::Bool)
+        } else if matches!(op, Operator::Add)
+            && matches!((&lhs.ty, &rhs.ty), (DataType::Str, DataType::Str))
+        {
+            let s = self.call_rt_value(Rt::StrConcat, &[l, r], span)?;
+            Operand::owned(s, DataType::Str)
+        } else if matches!(lhs.ty, DataType::Flt) || matches!(rhs.ty, DataType::Flt) {
+            let l = self.promote_to_float(l, &lhs.ty);
+            let r = self.promote_to_float(r, &rhs.ty);
+            self.float_op(op, l, r, span)?
+        } else if matches!(lhs.ty, DataType::Int | DataType::Bool)
+            && matches!(rhs.ty, DataType::Int | DataType::Bool)
+        {
+            self.int_op(op, l, r, span)?
+        } else {
+            return self.fail(
+                span,
+                format!(
+                    "operator `{op:?}` is not defined for {} and {}",
+                    lhs.ty, rhs.ty
+                ),
+            );
         };
-
-        Ok(Some(result))
+        self.release_owned(&lhs)?;
+        self.release_owned(&rhs)?;
+        Ok(result)
     }
 
-    pub(super) fn compile_unary_expr(
-        builder: &mut FunctionBuilder,
+    /// The runtime equality function of a heap type compared structurally.
+    fn structural_eq_fn(ty: &DataType) -> Option<Rt> {
+        Some(match ty {
+            DataType::Str => Rt::StrEq,
+            DataType::List { .. } => Rt::ListEq,
+            DataType::Map { .. } => Rt::MapEq,
+            DataType::Range => Rt::RangeEq,
+            DataType::Struct(_) => Rt::StructEq,
+            _ => return None,
+        })
+    }
+
+    /// `v` (a `Bool` as 0/1), negated when `negate`.
+    fn bool_or_negation(&mut self, v: Value, negate: bool) -> Value {
+        if negate {
+            let one = self.builder.ins().iconst(types::I64, 1);
+            self.builder.ins().bxor(v, one)
+        } else {
+            v
+        }
+    }
+
+    /// An `Int` operand of a mixed arithmetic or comparison converted to
+    /// `Flt`; a `Flt` operand unchanged.
+    fn promote_to_float(&mut self, v: Value, ty: &DataType) -> Value {
+        if matches!(ty, DataType::Flt) {
+            v
+        } else {
+            self.builder.ins().fcvt_from_sint(types::F64, v)
+        }
+    }
+
+    fn float_op(
+        &mut self,
+        op: &Operator,
+        l: Value,
+        r: Value,
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        let cmp = |cc: FloatCC, cg: &mut Self| {
+            let c = cg.builder.ins().fcmp(cc, l, r);
+            let v = cg.builder.ins().uextend(types::I64, c);
+            Operand::owned(v, DataType::Bool)
+        };
+        Ok(match op {
+            Operator::Add => Operand::owned(self.builder.ins().fadd(l, r), DataType::Flt),
+            Operator::Sub => Operand::owned(self.builder.ins().fsub(l, r), DataType::Flt),
+            Operator::Mul => Operand::owned(self.builder.ins().fmul(l, r), DataType::Flt),
+            Operator::Div => Operand::owned(self.builder.ins().fdiv(l, r), DataType::Flt),
+            Operator::Gt => cmp(FloatCC::GreaterThan, self),
+            Operator::Lt => cmp(FloatCC::LessThan, self),
+            Operator::Gte => cmp(FloatCC::GreaterThanOrEqual, self),
+            Operator::Lte => cmp(FloatCC::LessThanOrEqual, self),
+            Operator::Eq => cmp(FloatCC::Equal, self),
+            Operator::Neq => cmp(FloatCC::NotEqual, self),
+            _ => return self.fail(span, format!("operator `{op:?}` is not defined for Flt")),
+        })
+    }
+
+    /// Integer arithmetic wraps; division by zero is a runtime error and
+    /// `i64::MIN / -1` wraps to `i64::MIN` instead of trapping.
+    fn int_op(
+        &mut self,
+        op: &Operator,
+        l: Value,
+        r: Value,
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        let cmp = |cc: IntCC, cg: &mut Self| {
+            let c = cg.builder.ins().icmp(cc, l, r);
+            let v = cg.builder.ins().uextend(types::I64, c);
+            Operand::owned(v, DataType::Bool)
+        };
+        Ok(match op {
+            Operator::Add => Operand::owned(self.builder.ins().iadd(l, r), DataType::Int),
+            Operator::Sub => Operand::owned(self.builder.ins().isub(l, r), DataType::Int),
+            Operator::Mul => Operand::owned(self.builder.ins().imul(l, r), DataType::Int),
+            Operator::Div => Operand::owned(self.checked_div(l, r), DataType::Int),
+            Operator::Gt => cmp(IntCC::SignedGreaterThan, self),
+            Operator::Lt => cmp(IntCC::SignedLessThan, self),
+            Operator::Gte => cmp(IntCC::SignedGreaterThanOrEqual, self),
+            Operator::Lte => cmp(IntCC::SignedLessThanOrEqual, self),
+            Operator::Eq => cmp(IntCC::Equal, self),
+            Operator::Neq => cmp(IntCC::NotEqual, self),
+            _ => return self.fail(span, format!("operator `{op:?}` is not defined for Int")),
+        })
+    }
+
+    /// `l / r` for integers: a zero divisor reports "Division by zero"
+    /// through the runtime (which exits), and a divisor of -1 is computed as
+    /// a wrapping negation so that `i64::MIN / -1` cannot trap.
+    fn checked_div(&mut self, l: Value, r: Value) -> Value {
+        let error_block = self.builder.create_block();
+        let divide_block = self.builder.create_block();
+        let negate_block = self.builder.create_block();
+        let merge_block = self.builder.create_block();
+        let result = self.builder.append_block_param(merge_block, types::I64);
+
+        let is_zero = self.builder.ins().icmp_imm(IntCC::Equal, r, 0);
+        self.builder
+            .ins()
+            .brif(is_zero, error_block, &[], divide_block, &[]);
+
+        self.builder.switch_to_block(error_block);
+        self.builder.seal_block(error_block);
+        let msg = self
+            .builder
+            .ins()
+            .iconst(self.ptr, DIVISION_BY_ZERO.as_ptr() as i64);
+        self.call_rt(Rt::RuntimeError, &[msg]);
+        // The runtime never returns; the trap only ends the block.
+        self.builder.ins().trap(TrapCode::unwrap_user(1));
+
+        self.builder.switch_to_block(divide_block);
+        self.builder.seal_block(divide_block);
+        let is_minus_one = self.builder.ins().icmp_imm(IntCC::Equal, r, -1);
+        let quotient_block = self.builder.create_block();
+        self.builder
+            .ins()
+            .brif(is_minus_one, negate_block, &[], quotient_block, &[]);
+
+        self.builder.switch_to_block(negate_block);
+        self.builder.seal_block(negate_block);
+        let negated = self.builder.ins().ineg(l);
+        self.builder.ins().jump(merge_block, &[negated.into()]);
+
+        self.builder.switch_to_block(quotient_block);
+        self.builder.seal_block(quotient_block);
+        let quotient = self.builder.ins().sdiv(l, r);
+        self.builder.ins().jump(merge_block, &[quotient.into()]);
+
+        self.builder.switch_to_block(merge_block);
+        self.builder.seal_block(merge_block);
+        result
+    }
+
+    /// `a and b` / `a or b`: `b` is evaluated only when `a` does not decide
+    /// the result.
+    fn compile_short_circuit(
+        &mut self,
+        left: &Expr,
+        op: &Operator,
+        right: &Expr,
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        let lhs = self.compile_value(left, "the left operand")?;
+        let l = self.value_of(&lhs, span, "left operand")?;
+        let rhs_block = self.builder.create_block();
+        let merge_block = self.builder.create_block();
+        let result = self.builder.append_block_param(merge_block, types::I64);
+
+        // `and`: a false left operand is the result; `or`: a true one is.
+        if matches!(op, Operator::And) {
+            self.builder
+                .ins()
+                .brif(l, rhs_block, &[], merge_block, &[l.into()]);
+        } else {
+            self.builder
+                .ins()
+                .brif(l, merge_block, &[l.into()], rhs_block, &[]);
+        }
+
+        self.builder.switch_to_block(rhs_block);
+        self.builder.seal_block(rhs_block);
+        let rhs = self.compile_value(right, "the right operand")?;
+        let r = self.value_of(&rhs, span, "right operand")?;
+        self.builder.ins().jump(merge_block, &[r.into()]);
+
+        self.builder.switch_to_block(merge_block);
+        self.builder.seal_block(merge_block);
+        Ok(Operand::owned(result, DataType::Bool))
+    }
+
+    /// `not b` and `-n`.
+    pub(super) fn compile_unary(
+        &mut self,
         op: &Operator,
         expr: &Expr,
-        symbols: &SymbolTable,
-        runtime_funcs: &HashMap<String, FuncRef>,
-        user_func_refs: &HashMap<String, FuncRef>,
-
-        function_captures: &HashMap<String, Vec<(String, DataType)>>,
-        variables: &mut HashMap<String, VarInfo>,
-    ) -> Result<Option<Value>, String> {
-        let val = Self::compile_expr_static(
-            builder,
-            expr,
-            symbols,
-            runtime_funcs,
-            user_func_refs,
-            function_captures,
-            variables,
-        )?
-        .ok_or("Unary operation requires non-Unit operand")?;
-
-        let result = match op {
-            Operator::Sub => {
-                // Negate: 0 - val
-                let zero = builder.ins().iconst(types::I64, 0);
-                builder.ins().isub(zero, val)
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        let operand = self.compile_value(expr, "the operand")?;
+        let v = self.value_of(&operand, span, "operand")?;
+        let result = match (op, &operand.ty) {
+            (Operator::Not, _) => {
+                let c = self.builder.ins().icmp_imm(IntCC::Equal, v, 0);
+                let r = self.builder.ins().uextend(types::I64, c);
+                Operand::owned(r, DataType::Bool)
             }
-            Operator::Not => {
-                // Boolean not: val == 0
-                let zero = builder.ins().iconst(types::I64, 0);
-                let cmp = builder.ins().icmp(IntCC::Equal, val, zero);
-                builder.ins().uextend(types::I64, cmp)
+            (Operator::Sub, DataType::Flt) => {
+                Operand::owned(self.builder.ins().fneg(v), DataType::Flt)
             }
-            _ => return Err(format!("Unary operator {:?} not yet implemented", op)),
+            (Operator::Sub, DataType::Int) => {
+                Operand::owned(self.builder.ins().ineg(v), DataType::Int)
+            }
+            _ => {
+                return self.fail(
+                    span,
+                    format!("unary operator `{op:?}` is not defined for {}", operand.ty),
+                )
+            }
         };
-
-        Ok(Some(result))
+        self.release_owned(&operand)?;
+        Ok(result)
     }
 
-    pub(super) fn compile_block_body(
-        builder: &mut FunctionBuilder,
-        body: &[Expr],
-        symbols: &SymbolTable,
-        runtime_funcs: &HashMap<String, FuncRef>,
-        user_func_refs: &HashMap<String, FuncRef>,
-
-        function_captures: &HashMap<String, Vec<(String, DataType)>>,
-        variables: &mut HashMap<String, VarInfo>,
-    ) -> Result<Option<Value>, String> {
-        use crate::compile_types::is_heap_type;
-        use crate::semantic::determine_type_with_symbols;
-
-        let mut last_value = None;
-        let body_len = body.len();
-
-        for (i, expr) in body.iter().enumerate() {
-            last_value = Self::compile_expr_static(
-                builder,
-                expr,
-                symbols,
-                runtime_funcs,
-                user_func_refs,
-                function_captures,
-                variables,
-            )?;
-
-            // Release discarded heap temporaries from non-last expressions
-            if i < body_len - 1 {
-                if let Some(val) = last_value {
-                    if Self::is_owned_temporary(expr) {
-                        if let Some(expr_type) = determine_type_with_symbols(expr, symbols, 0) {
-                            let resolved = Self::resolve_type_alias(&expr_type, symbols);
-                            if is_heap_type(&resolved) {
-                                Self::emit_release(builder, val, &resolved, runtime_funcs)?;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(last_value)
-    }
-
-    pub(super) fn compile_if_expr(
-        builder: &mut FunctionBuilder,
+    /// `if c { a } else { b }` — each arm runs in its own scope and its
+    /// value is made owned, so the merged value is owned whichever arm ran.
+    /// An `if` whose arms have no value has none either.
+    pub(super) fn compile_if(
+        &mut self,
         cond: &Expr,
-        then_expr: &Expr,
-        else_expr: &Expr,
-        symbols: &SymbolTable,
-        runtime_funcs: &HashMap<String, FuncRef>,
-        user_func_refs: &HashMap<String, FuncRef>,
+        then: &Expr,
+        final_else: &Expr,
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        let c = self.compile_value(cond, "the condition")?;
+        let c = self.value_of(&c, span, "condition")?;
+        let then_block = self.builder.create_block();
+        let else_block = self.builder.create_block();
+        let merge_block = self.builder.create_block();
+        self.builder.ins().brif(c, then_block, &[], else_block, &[]);
 
-        function_captures: &HashMap<String, Vec<(String, DataType)>>,
-        variables: &mut HashMap<String, VarInfo>,
-    ) -> Result<Option<Value>, String> {
-        // Evaluate the condition
-        let cond_val = Self::compile_expr_static(
-            builder,
-            cond,
-            symbols,
-            runtime_funcs,
-            user_func_refs,
-            function_captures,
-            variables,
-        )?
-        .ok_or("If condition must produce a value")?;
+        self.builder.switch_to_block(then_block);
+        self.builder.seal_block(then_block);
+        let then_value = self.compile_arm(then)?;
+        let result = then_value.value.map(|v| {
+            let ty = self.builder.func.dfg.value_type(v);
+            self.builder.append_block_param(merge_block, ty)
+        });
+        let args: Vec<BlockArg> = then_value.value.into_iter().map(Into::into).collect();
+        self.builder.ins().jump(merge_block, &args);
 
-        // Create blocks for the then branch, else branch, and merge point
-        let then_block = builder.create_block();
-        let else_block = builder.create_block();
-        let merge_block = builder.create_block();
-
-        // Check if this if expression produces a value
-        let produces_value = !matches!(then_expr, Expr::Unit) || !matches!(else_expr, Expr::Unit);
-
-        // Create a stack slot to store the result if needed
-        let result_slot = if produces_value {
-            Some(builder.create_sized_stack_slot(StackSlotData::new(
-                StackSlotKind::ExplicitSlot,
-                8, // 8 bytes covers I64, F64, and pointers
-                0,
-            )))
-        } else {
-            None
+        self.builder.switch_to_block(else_block);
+        self.builder.seal_block(else_block);
+        let else_value = self.compile_arm(final_else)?;
+        let args: Vec<BlockArg> = match (result, else_value.value) {
+            (Some(_), Some(v)) => vec![v.into()],
+            (Some(_), None) => {
+                return self.fail(
+                    span,
+                    "the `else` branch has no value but the `if` needs one",
+                )
+            }
+            (None, _) => {
+                // The `if` has no value; a value from the else arm is discarded.
+                self.release_owned(&else_value)?;
+                Vec::new()
+            }
         };
+        self.builder.ins().jump(merge_block, &args);
 
-        // Branch based on condition
-        // In Cranelift, brif branches if value is non-zero
-        builder
-            .ins()
-            .brif(cond_val, then_block, &[], else_block, &[]);
-
-        // Snapshot the variable set so we can identify variables introduced in
-        // each branch. Without this, variables declared inside a branch leak
-        // into the outer variables map and emit_scope_releases at function exit
-        // will load from a stack slot that may be uninitialized (if the other
-        // branch ran), then call lift_*_release on garbage → SIGSEGV.
-        // See block_scoped_release below.
-        let pre_branch_vars: std::collections::HashSet<String> =
-            variables.keys().cloned().collect();
-
-        // ----- Then branch -----
-        builder.switch_to_block(then_block);
-        builder.seal_block(then_block);
-        let then_val = Self::compile_expr_static(
-            builder,
-            then_expr,
-            symbols,
-            runtime_funcs,
-            user_func_refs,
-            function_captures,
-            variables,
-        )?;
-
-        // Track the actual value type (I64, F64, etc.) so the load matches the stores.
-        // Both branches must agree (typechecker enforces this); we capture from the first
-        // branch that produces a value.
-        let mut result_type: Option<types::Type> = None;
-
-        if produces_value {
-            let then_result = then_val.unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-            result_type = Some(builder.func.dfg.value_type(then_result));
-            builder
-                .ins()
-                .stack_store(then_result, result_slot.unwrap(), 0);
-        }
-        Self::block_scoped_release(
-            builder,
-            variables,
-            &pre_branch_vars,
-            then_expr,
-            runtime_funcs,
-        )?;
-        builder.ins().jump(merge_block, &[]);
-
-        // ----- Else branch -----
-        builder.switch_to_block(else_block);
-        builder.seal_block(else_block);
-        let else_val = Self::compile_expr_static(
-            builder,
-            else_expr,
-            symbols,
-            runtime_funcs,
-            user_func_refs,
-            function_captures,
-            variables,
-        )?;
-
-        if produces_value {
-            let else_result = else_val.unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-            if result_type.is_none() {
-                result_type = Some(builder.func.dfg.value_type(else_result));
-            }
-            builder
-                .ins()
-                .stack_store(else_result, result_slot.unwrap(), 0);
-        }
-        Self::block_scoped_release(
-            builder,
-            variables,
-            &pre_branch_vars,
-            else_expr,
-            runtime_funcs,
-        )?;
-        builder.ins().jump(merge_block, &[]);
-
-        // Switch to merge block and load the result
-        builder.switch_to_block(merge_block);
-        builder.seal_block(merge_block);
-
-        if produces_value {
-            let load_type = result_type.unwrap_or(types::I64);
-            let result = builder.ins().stack_load(load_type, result_slot.unwrap(), 0);
-            // Variables introduced in either branch were owned by that branch
-            // and have already been released (or returned). Drop their entries
-            // from the map so the outer scope's release pass doesn't touch
-            // their (now possibly stale) slots.
-            variables.retain(|name, _| pre_branch_vars.contains(name));
-            Ok(Some(result))
-        } else {
-            variables.retain(|name, _| pre_branch_vars.contains(name));
-            Ok(None)
-        }
+        self.builder.switch_to_block(merge_block);
+        self.builder.seal_block(merge_block);
+        Ok(match result {
+            Some(v) => Operand {
+                value: Some(v),
+                ty: then_value.ty,
+                ownership: Ownership::Owned,
+            },
+            None => Operand::unit(),
+        })
     }
 
-    /// Release heap variables introduced in a branch before its merge jump.
-    ///
-    /// `pre_branch_vars` is the snapshot of variable names that existed before
-    /// the branch ran. Any variables added during the branch are owned by the
-    /// branch's scope and must be released at branch exit — except the one
-    /// being returned as the branch's value, if any.
-    fn block_scoped_release(
-        builder: &mut FunctionBuilder,
-        variables: &HashMap<String, VarInfo>,
-        pre_branch_vars: &std::collections::HashSet<String>,
-        branch_expr: &Expr,
-        runtime_funcs: &HashMap<String, FuncRef>,
-    ) -> Result<(), String> {
-        use crate::compile_types::is_heap_type;
-
-        let returned_var = Self::find_return_variable(branch_expr);
-        for (name, var_info) in variables {
-            if pre_branch_vars.contains(name) {
-                continue;
-            }
-            if var_info.is_param {
-                continue;
-            }
-            if returned_var.as_deref() == Some(name.as_str()) {
-                continue;
-            }
-            if let Some(ref lt) = var_info.lift_type {
-                if is_heap_type(lt) {
-                    let val = builder
-                        .ins()
-                        .stack_load(var_info.cranelift_type, var_info.slot, 0);
-                    Self::emit_release(builder, val, lt, runtime_funcs)?;
-                }
-            }
-        }
-        Ok(())
+    /// One arm of an `if`: its own scope, its value made owned.
+    fn compile_arm(&mut self, arm: &Expr) -> Result<Operand, CompileError> {
+        self.push_frame();
+        let value = self.compile(arm)?;
+        let value = self.make_owned(value)?;
+        self.pop_frame()?;
+        Ok(value)
     }
 
-    pub(super) fn compile_while_expr(
-        builder: &mut FunctionBuilder,
+    /// `while c { body }` — the body runs in its own scope each iteration
+    /// and its value is discarded. Has no value.
+    pub(super) fn compile_while(
+        &mut self,
         cond: &Expr,
         body: &Expr,
-        symbols: &SymbolTable,
-        runtime_funcs: &HashMap<String, FuncRef>,
-        user_func_refs: &HashMap<String, FuncRef>,
+    ) -> Result<Operand, CompileError> {
+        let header = self.builder.create_block();
+        let body_block = self.builder.create_block();
+        let exit = self.builder.create_block();
+        self.builder.ins().jump(header, &[]);
 
-        function_captures: &HashMap<String, Vec<(String, DataType)>>,
-        variables: &mut HashMap<String, VarInfo>,
-    ) -> Result<Option<Value>, String> {
-        // Create blocks for loop header, body, and exit
-        let loop_header = builder.create_block();
-        let loop_body = builder.create_block();
-        let loop_exit = builder.create_block();
+        self.builder.switch_to_block(header);
+        let c = self.compile_value(cond, "the loop condition")?;
+        let c = self.value_of(&c, cond.span(), "condition")?;
+        self.builder.ins().brif(c, body_block, &[], exit, &[]);
 
-        // Jump to the loop header
-        builder.ins().jump(loop_header, &[]);
+        self.builder.switch_to_block(body_block);
+        self.builder.seal_block(body_block);
+        self.push_frame();
+        let value = self.compile(body)?;
+        self.release_owned(&value)?;
+        self.pop_frame()?;
+        self.builder.ins().jump(header, &[]);
+        // Both predecessors of the header (the entry jump and the back edge)
+        // exist now.
+        self.builder.seal_block(header);
 
-        // Loop header: evaluate condition and branch
-        builder.switch_to_block(loop_header);
-        let cond_val = Self::compile_expr_static(
-            builder,
-            cond,
-            symbols,
-            runtime_funcs,
-            user_func_refs,
-            function_captures,
-            variables,
-        )?
-        .ok_or("While condition must produce a value")?;
-
-        builder.ins().brif(cond_val, loop_body, &[], loop_exit, &[]);
-
-        // Loop body: execute body and jump back to header
-        builder.switch_to_block(loop_body);
-        Self::compile_expr_static(
-            builder,
-            body,
-            symbols,
-            runtime_funcs,
-            user_func_refs,
-            function_captures,
-            variables,
-        )?;
-        builder.ins().jump(loop_header, &[]);
-        builder.seal_block(loop_body);
-
-        // loop_header has two predecessors: the initial jump (line 630) and the
-        // back-edge from loop_body (just emitted). Both are now declared, so it
-        // is safe to seal. Sealing earlier causes Cranelift's SSA builder to
-        // panic when the back-edge tries to declare a new predecessor.
-        builder.seal_block(loop_header);
-
-        // Exit block
-        builder.switch_to_block(loop_exit);
-        builder.seal_block(loop_exit);
-
-        // While loops return Unit
-        Ok(None)
+        self.builder.switch_to_block(exit);
+        self.builder.seal_block(exit);
+        Ok(Operand::unit())
     }
 
-    pub(super) fn compile_output(
-        builder: &mut FunctionBuilder,
-        data: &[Expr],
-        symbols: &SymbolTable,
-        runtime_funcs: &HashMap<String, FuncRef>,
-        user_func_refs: &HashMap<String, FuncRef>,
-
-        function_captures: &HashMap<String, Vec<(String, DataType)>>,
-        variables: &mut HashMap<String, VarInfo>,
-    ) -> Result<(), String> {
-        use crate::compile_types::is_heap_type;
-        use crate::semantic::determine_type_with_symbols;
-        use crate::syntax::DataType;
-
+    /// `output(a, b, ...)` — each value followed by a space, then a newline.
+    /// Has no value.
+    pub(super) fn compile_output(&mut self, data: &[Expr]) -> Result<Operand, CompileError> {
         for expr in data {
-            // Determine the type of the expression
-            let expr_type_raw = determine_type_with_symbols(expr, symbols, 0)
-                .ok_or_else(|| format!("Cannot determine type for output expression"))?;
-
-            // Resolve TypeRef to underlying type
-            let expr_type = Self::resolve_type_alias(&expr_type_raw, symbols);
-
-            // Compile the expression to get the value
-            let val = Self::compile_expr_static(
-                builder,
-                expr,
-                symbols,
-                runtime_funcs,
-                user_func_refs,
-                function_captures,
-                variables,
-            )?
-            .ok_or_else(|| "Output requires non-Unit expression".to_string())?;
-
-            // Determine which output function to call based on type
-            let (func_name, needs_conversion) = match expr_type {
-                DataType::Int => ("lift_output_int", false),
-                DataType::Flt => ("lift_output_float", false),
-                DataType::Bool => ("lift_output_bool", true), // Need to convert I64 to I8
-                DataType::Str => ("lift_output_str", false),
-                DataType::Range => ("lift_output_range", false),
-                DataType::List { .. } => ("lift_output_list", false),
-                DataType::Map { .. } => ("lift_output_map", false),
-                DataType::Struct(_) => ("lift_output_struct", false),
-                _ => {
-                    return Err(format!(
-                        "Output not yet supported for type: {:?}",
-                        expr_type
-                    ))
+            let operand = self.compile_value(expr, "an output argument")?;
+            let v = self.value_of(&operand, expr.span(), "output argument")?;
+            match &operand.ty {
+                DataType::Int => self.call_rt(Rt::OutputInt, &[v]),
+                DataType::Flt => self.call_rt(Rt::OutputFloat, &[v]),
+                DataType::Bool => {
+                    let b = self.builder.ins().ireduce(types::I8, v);
+                    self.call_rt(Rt::OutputBool, &[b])
+                }
+                DataType::Str => self.call_rt(Rt::OutputStr, &[v]),
+                DataType::Range => self.call_rt(Rt::OutputRange, &[v]),
+                DataType::List { .. } => self.call_rt(Rt::OutputList, &[v]),
+                DataType::Map { .. } => self.call_rt(Rt::OutputMap, &[v]),
+                DataType::Struct(_) => self.call_rt(Rt::OutputStruct, &[v]),
+                other => {
+                    return self.fail(
+                        expr.span(),
+                        format!("cannot output a value of type {other}"),
+                    )
                 }
             };
-
-            // Get the function reference
-            let func_ref = runtime_funcs
-                .get(func_name)
-                .ok_or_else(|| format!("Runtime function not found: {}", func_name))?;
-
-            // Convert value if needed
-            let call_val = if needs_conversion {
-                builder.ins().ireduce(types::I8, val)
-            } else {
-                val
-            };
-
-            // Call the function
-            builder.ins().call(*func_ref, &[call_val]);
-
-            // Release temporary heap values after output (output borrows, doesn't own)
-            if is_heap_type(&expr_type) && Self::is_owned_temporary(expr) {
-                Self::emit_release(builder, val, &expr_type, runtime_funcs)?;
-            }
+            self.release_owned(&operand)?;
         }
-
-        // Print newline after all output items (to match interpreter behavior)
-        let newline_func = runtime_funcs
-            .get("lift_output_newline")
-            .ok_or_else(|| "Runtime function not found: lift_output_newline".to_string())?;
-        builder.ins().call(*newline_func, &[]);
-
-        Ok(())
-    }
-
-    pub(super) fn compile_range(
-        builder: &mut FunctionBuilder,
-        start: &LiteralData,
-        end: &LiteralData,
-        runtime_funcs: &HashMap<String, FuncRef>,
-    ) -> Result<Option<Value>, String> {
-        // Extract integer values from start and end
-        let start_val = match start {
-            LiteralData::Int(i) => builder.ins().iconst(types::I64, *i),
-            _ => return Err("Range start must be an integer".to_string()),
-        };
-
-        let end_val = match end {
-            LiteralData::Int(i) => builder.ins().iconst(types::I64, *i),
-            _ => return Err("Range end must be an integer".to_string()),
-        };
-
-        // Call lift_range_new(start, end) to create the range
-        let func_ref = runtime_funcs
-            .get("lift_range_new")
-            .ok_or_else(|| "Runtime function lift_range_new not found".to_string())?;
-        let inst = builder.ins().call(*func_ref, &[start_val, end_val]);
-        let range_ptr = builder.inst_results(inst)[0];
-
-        Ok(Some(range_ptr))
+        self.call_rt(Rt::OutputNewline, &[]);
+        Ok(Operand::unit())
     }
 }

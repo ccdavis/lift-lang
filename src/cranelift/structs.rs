@@ -1,325 +1,145 @@
-// Struct compilation methods for Cranelift code generation
+//! Structs: literals, field reads and field assignment. Fields are
+//! addressed by declaration index; the runtime keeps one interned
+//! descriptor (name, field names, field type tags) per struct type, created
+//! here while compiling and embedded in the code by address.
 
-use super::types::{data_type_to_type_tag, VarInfo};
-use super::CodeGenerator;
-use crate::symboltable::SymbolTable;
-use crate::syntax::{DataType, Expr};
+use super::codegen::FnCtx;
+use super::runtime::Rt;
+use super::types::Operand;
+use crate::semantic::CompileError;
+use crate::syntax::{DataType, Expr, Span, StructDef};
 use cranelift::prelude::*;
-use cranelift_codegen::ir::FuncRef;
 use cranelift_module::Module;
-use std::collections::HashMap;
 
-impl<'a, M: Module> CodeGenerator<'a, M> {
+/// A struct field as the code generator sees it.
+struct Field {
+    index: usize,
+    /// Resolved type.
+    ty: DataType,
+}
+
+impl<M: Module> FnCtx<'_, '_, M> {
+    /// The definition of the struct type named `type_name`.
+    fn struct_def(&self, type_name: &str, span: Span) -> Result<StructDef, CompileError> {
+        match self.resolve(&DataType::TypeRef(type_name.to_string()), span)? {
+            DataType::Struct(def) => Ok(*def),
+            other => self.fail(
+                span,
+                format!("{type_name} is not a struct type (it is {other})"),
+            ),
+        }
+    }
+
+    /// Field `name` of `def`: its declaration index and resolved type.
+    fn field(&self, def: &StructDef, name: &str, span: Span) -> Result<Field, CompileError> {
+        let (index, param) = def
+            .fields
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.name == name)
+            .ok_or_else(|| {
+                CompileError::codegen(&format!("struct {} has no field '{name}'", def.name), span)
+            })?;
+        Ok(Field {
+            index,
+            ty: self.resolve(&param.data_type, span)?,
+        })
+    }
+
+    /// The address of the runtime descriptor of struct type `def`.
+    fn struct_type_ptr(&mut self, def: &StructDef, span: Span) -> Result<Value, CompileError> {
+        let mut fields: Vec<(&str, i8)> = Vec::with_capacity(def.fields.len());
+        for p in &def.fields {
+            let ty = self.resolve(&p.data_type, span)?;
+            fields.push((p.name.as_str(), self.type_tag(&ty, span)?));
+        }
+        let ptr = crate::runtime::intern_struct_type(&def.name, &fields);
+        Ok(self.builder.ins().iconst(self.ptr, ptr as i64))
+    }
+
+    /// `Point(x: 1, y: 2)` — a new struct; field values are evaluated in
+    /// source order and stored by declaration index. Owned.
     pub(super) fn compile_struct_literal(
-        builder: &mut FunctionBuilder,
+        &mut self,
         type_name: &str,
         fields: &[(String, Expr)],
-        symbols: &SymbolTable,
-        runtime_funcs: &HashMap<String, FuncRef>,
-        user_func_refs: &HashMap<String, FuncRef>,
-
-        function_captures: &HashMap<String, Vec<(String, DataType)>>,
-        variables: &mut HashMap<String, VarInfo>,
-    ) -> Result<Option<Value>, String> {
-        use crate::syntax::DataType;
-
-        // Create C string for type name on stack
-        let type_name_bytes = type_name.as_bytes();
-        let type_name_len = type_name_bytes.len() + 1; // +1 for null terminator
-        let type_name_slot =
-            builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-                cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                type_name_len as u32,
-                0,
-            ));
-
-        // Store type name bytes
-        for (i, byte) in type_name_bytes.iter().enumerate() {
-            let byte_val = builder.ins().iconst(types::I8, *byte as i64);
-            builder
-                .ins()
-                .stack_store(byte_val, type_name_slot, i as i32);
-        }
-        // Null terminator
-        let null_byte = builder.ins().iconst(types::I8, 0);
-        builder
-            .ins()
-            .stack_store(null_byte, type_name_slot, type_name_bytes.len() as i32);
-
-        let type_name_ptr = builder.ins().stack_addr(types::I64, type_name_slot, 0);
-
-        // Create new struct: lift_struct_new(type_name, field_count)
-        let field_count = builder.ins().iconst(types::I64, fields.len() as i64);
-        let func_ref = runtime_funcs
-            .get("lift_struct_new")
-            .ok_or_else(|| "Runtime function lift_struct_new not found".to_string())?;
-        let inst = builder.ins().call(*func_ref, &[type_name_ptr, field_count]);
-        let struct_ptr = builder.inst_results(inst)[0];
-
-        // Set each field in the struct
-        let set_field_ref = runtime_funcs
-            .get("lift_struct_set_field")
-            .ok_or_else(|| "Runtime function lift_struct_set_field not found".to_string())?;
-
-        for (field_name, field_expr) in fields {
-            // Create C string for field name
-            let field_name_bytes = field_name.as_bytes();
-            let field_name_len = field_name_bytes.len() + 1;
-            let field_name_slot =
-                builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-                    cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                    field_name_len as u32,
-                    0,
-                ));
-
-            for (i, byte) in field_name_bytes.iter().enumerate() {
-                let byte_val = builder.ins().iconst(types::I8, *byte as i64);
-                builder
-                    .ins()
-                    .stack_store(byte_val, field_name_slot, i as i32);
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        let def = self.struct_def(type_name, span)?;
+        let ty_ptr = self.struct_type_ptr(&def, span)?;
+        let s = self.call_rt_value(Rt::StructNew, &[ty_ptr], span)?;
+        for (name, value) in fields {
+            let field = self.field(&def, name, value.span())?;
+            let operand = self.compile_value(value, &format!("field '{name}'"))?;
+            let v = self.value_of(&operand, value.span(), name)?;
+            if operand.is_borrowed_heap() {
+                self.emit_retain(v, &field.ty);
             }
-            let null_byte = builder.ins().iconst(types::I8, 0);
-            builder
-                .ins()
-                .stack_store(null_byte, field_name_slot, field_name_bytes.len() as i32);
-
-            let field_name_ptr = builder.ins().stack_addr(types::I64, field_name_slot, 0);
-
-            // Compile field value
-            let field_val_raw = Self::compile_expr_static(
-                builder,
-                field_expr,
-                symbols,
-                runtime_funcs,
-                user_func_refs,
-                function_captures,
-                variables,
-            )?
-            .ok_or_else(|| format!("Struct field '{}' must produce a value", field_name))?;
-
-            // Determine field type for type tag
-            let field_type =
-                crate::semantic::determine_type_with_symbols(field_expr, symbols, 0)
-                    .ok_or_else(|| format!("Cannot determine type of field '{}'", field_name))?;
-            let field_type_resolved = Self::resolve_type_alias(&field_type, symbols);
-
-            // Convert value to i64 for storage
-            let field_val = match field_type_resolved {
-                DataType::Flt => {
-                    // Bitcast f64 to i64 for storage
-                    builder
-                        .ins()
-                        .bitcast(types::I64, MemFlags::new(), field_val_raw)
-                }
-                DataType::Bool
-                | DataType::Int
-                | DataType::Str
-                | DataType::List { .. }
-                | DataType::Map { .. }
-                | DataType::Range
-                | DataType::Struct(_) => {
-                    // Already I64 (integers, booleans, and pointers)
-                    field_val_raw
-                }
-                _ => field_val_raw,
-            };
-
-            let type_tag = builder.ins().iconst(
-                types::I8,
-                data_type_to_type_tag(&field_type_resolved) as i64,
-            );
-
-            // Retain variable references stored in structs (struct takes ownership)
-            if !Self::is_owned_temporary(field_expr)
-                && crate::compile_types::is_heap_type(&field_type_resolved)
-            {
-                Self::emit_retain(builder, field_val, &field_type_resolved, runtime_funcs)?;
-            }
-
-            // Call lift_struct_set_field(struct, field_name, type_tag, value)
-            builder.ins().call(
-                *set_field_ref,
-                &[struct_ptr, field_name_ptr, type_tag, field_val],
-            );
+            let v = self.pack_runtime_value(v, &field.ty);
+            let i = self.builder.ins().iconst(types::I64, field.index as i64);
+            self.call_rt(Rt::StructSetField, &[s, i, v]);
         }
-
-        Ok(Some(struct_ptr))
+        Ok(Operand::owned(s, DataType::Struct(Box::new(def))))
     }
 
+    /// `s.field` — the field's value (retained by the runtime, so owned).
+    /// An owned struct operand is released after the read.
     pub(super) fn compile_field_access(
-        builder: &mut FunctionBuilder,
+        &mut self,
         expr: &Expr,
         field_name: &str,
-        symbols: &SymbolTable,
-        runtime_funcs: &HashMap<String, FuncRef>,
-        user_func_refs: &HashMap<String, FuncRef>,
-
-        function_captures: &HashMap<String, Vec<(String, DataType)>>,
-        variables: &mut HashMap<String, VarInfo>,
-    ) -> Result<Option<Value>, String> {
-        // Compile the struct expression
-        let struct_val = Self::compile_expr_static(
-            builder,
-            expr,
-            symbols,
-            runtime_funcs,
-            user_func_refs,
-            function_captures,
-            variables,
-        )?
-        .ok_or_else(|| "Field access expression must produce a value".to_string())?;
-
-        // Create C string for field name
-        let field_name_bytes = field_name.as_bytes();
-        let field_name_len = field_name_bytes.len() + 1;
-        let field_name_slot =
-            builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-                cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                field_name_len as u32,
-                0,
-            ));
-
-        for (i, byte) in field_name_bytes.iter().enumerate() {
-            let byte_val = builder.ins().iconst(types::I8, *byte as i64);
-            builder
-                .ins()
-                .stack_store(byte_val, field_name_slot, i as i32);
-        }
-        let null_byte = builder.ins().iconst(types::I8, 0);
-        builder
-            .ins()
-            .stack_store(null_byte, field_name_slot, field_name_bytes.len() as i32);
-
-        let field_name_ptr = builder.ins().stack_addr(types::I64, field_name_slot, 0);
-
-        // Call lift_struct_get_field(struct, field_name) -> i64
-        let func_ref = runtime_funcs
-            .get("lift_struct_get_field")
-            .ok_or_else(|| "Runtime function lift_struct_get_field not found".to_string())?;
-        let inst = builder.ins().call(*func_ref, &[struct_val, field_name_ptr]);
-        let field_val = builder.inst_results(inst)[0];
-
-        // Determine field type to apply necessary conversions
-        let expr_type = crate::semantic::determine_type_with_symbols(expr, symbols, 0);
-        if let Some(ref et) = expr_type {
-            let resolved = Self::resolve_type_alias(et, symbols);
-            if let crate::syntax::DataType::Struct(def) = &resolved {
-                if let Some(param) = def.fields.iter().find(|p| p.name == field_name) {
-                    let field_type = Self::resolve_type_alias(&param.data_type, symbols);
-                    if matches!(field_type, crate::syntax::DataType::Flt) {
-                        // Bitcast i64 back to f64 for float fields
-                        let float_val =
-                            builder
-                                .ins()
-                                .bitcast(types::F64, MemFlags::new(), field_val);
-                        return Ok(Some(float_val));
-                    }
-                }
-            }
-        }
-
-        Ok(Some(field_val))
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        let target = self.compile_value(expr, "the struct")?;
+        let s = self.value_of(&target, span, "struct")?;
+        let DataType::Struct(def) = &target.ty else {
+            return self.fail(
+                expr.span(),
+                format!(
+                    "cannot access field '{field_name}' on a value of type {}",
+                    target.ty
+                ),
+            );
+        };
+        let field = self.field(def, field_name, span)?;
+        let i = self.builder.ins().iconst(types::I64, field.index as i64);
+        let raw = self.call_rt_value(Rt::StructGetField, &[s, i], span)?;
+        let v = self.unpack_runtime_value(raw, &field.ty);
+        self.release_owned(&target)?;
+        Ok(Operand::owned(v, field.ty))
     }
 
+    /// `s.field := v` — the struct takes ownership of the new value; the
+    /// runtime releases the old one. Has no value.
     pub(super) fn compile_field_assign(
-        builder: &mut FunctionBuilder,
+        &mut self,
         expr: &Expr,
         field_name: &str,
         value: &Expr,
-        symbols: &SymbolTable,
-        runtime_funcs: &HashMap<String, FuncRef>,
-        user_func_refs: &HashMap<String, FuncRef>,
-
-        function_captures: &HashMap<String, Vec<(String, DataType)>>,
-        variables: &mut HashMap<String, VarInfo>,
-    ) -> Result<Option<Value>, String> {
-        use crate::syntax::DataType;
-
-        // Get struct pointer from variable
-        // The expr should be a Variable expression
-        let struct_ptr = match expr {
-            Expr::Variable { name, .. } => Self::compile_variable(builder, name, variables)?
-                .ok_or_else(|| format!("Variable '{}' not found", name))?,
-            _ => return Err("Field assignment requires a variable expression".to_string()),
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        let target = self.compile_value(expr, "the struct")?;
+        let s = self.value_of(&target, span, "struct")?;
+        let DataType::Struct(def) = &target.ty else {
+            return self.fail(
+                expr.span(),
+                format!(
+                    "cannot assign field '{field_name}' on a value of type {}",
+                    target.ty
+                ),
+            );
         };
-
-        // Create C string for field name
-        let field_name_bytes = field_name.as_bytes();
-        let field_name_len = field_name_bytes.len() + 1;
-        let field_name_slot =
-            builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-                cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                field_name_len as u32,
-                0,
-            ));
-
-        for (i, byte) in field_name_bytes.iter().enumerate() {
-            let byte_val = builder.ins().iconst(types::I8, *byte as i64);
-            builder
-                .ins()
-                .stack_store(byte_val, field_name_slot, i as i32);
+        let field = self.field(def, field_name, span)?;
+        let operand =
+            self.compile_value(value, &format!("the value assigned to '{field_name}'"))?;
+        let v = self.value_of(&operand, value.span(), field_name)?;
+        if operand.is_borrowed_heap() {
+            self.emit_retain(v, &field.ty);
         }
-        let null_byte = builder.ins().iconst(types::I8, 0);
-        builder
-            .ins()
-            .stack_store(null_byte, field_name_slot, field_name_bytes.len() as i32);
-
-        let field_name_ptr = builder.ins().stack_addr(types::I64, field_name_slot, 0);
-
-        // Compile new value
-        let new_val_raw = Self::compile_expr_static(
-            builder,
-            value,
-            symbols,
-            runtime_funcs,
-            user_func_refs,
-            function_captures,
-            variables,
-        )?
-        .ok_or_else(|| "Field assignment value must produce a value".to_string())?;
-
-        // Determine value type for type tag
-        let value_type = crate::semantic::determine_type_with_symbols(value, symbols, 0)
-            .ok_or_else(|| "Cannot determine type of assignment value".to_string())?;
-        let value_type_resolved = Self::resolve_type_alias(&value_type, symbols);
-
-        // Convert value to i64 for storage
-        let new_val = match value_type_resolved {
-            DataType::Flt => builder
-                .ins()
-                .bitcast(types::I64, MemFlags::new(), new_val_raw),
-            DataType::Bool
-            | DataType::Int
-            | DataType::Str
-            | DataType::List { .. }
-            | DataType::Map { .. }
-            | DataType::Range
-            | DataType::Struct(_) => new_val_raw,
-            _ => new_val_raw,
-        };
-
-        let type_tag = builder.ins().iconst(
-            types::I8,
-            data_type_to_type_tag(&value_type_resolved) as i64,
-        );
-
-        // Retain variable references stored in struct fields (struct takes ownership)
-        if !Self::is_owned_temporary(value)
-            && crate::compile_types::is_heap_type(&value_type_resolved)
-        {
-            Self::emit_retain(builder, new_val, &value_type_resolved, runtime_funcs)?;
-        }
-
-        // Call lift_struct_set_field(struct, field_name, type_tag, new_value)
-        // The runtime releases the old field value if it's a heap type
-        let func_ref = runtime_funcs
-            .get("lift_struct_set_field")
-            .ok_or_else(|| "Runtime function lift_struct_set_field not found".to_string())?;
-        builder
-            .ins()
-            .call(*func_ref, &[struct_ptr, field_name_ptr, type_tag, new_val]);
-
-        // Field assignment returns Unit
-        Ok(None)
+        let v = self.pack_runtime_value(v, &field.ty);
+        let i = self.builder.ins().iconst(types::I64, field.index as i64);
+        self.call_rt(Rt::StructSetField, &[s, i, v]);
+        self.release_owned(&target)?;
+        Ok(Operand::unit())
     }
 }

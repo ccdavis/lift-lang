@@ -1,79 +1,118 @@
-// Type conversion utilities for Cranelift code generation
+//! Shared codegen types: how a resolved Lift type maps to a Cranelift value
+//! type and to the runtime's type tag, what the generator knows about a
+//! variable slot, and the [`Operand`] every expression compiles to.
 
-use crate::symboltable::SymbolTable;
+use crate::compile_types::is_heap_type;
 use crate::syntax::DataType;
 use cranelift::prelude::*;
 use cranelift_codegen::ir::StackSlot;
 
-/// Information about a variable in the compiled code
-#[derive(Clone)]
-pub(crate) struct VarInfo {
-    pub(crate) slot: StackSlot,
-    pub(crate) cranelift_type: Type, // I64, F64, or pointer type
-    pub(crate) lift_type: Option<DataType>, // Lift type for refcount management
-    pub(crate) is_param: bool,       // Function parameters are not owned
+/// Whether the holder of a heap value owns one reference to it. See the
+/// ownership invariant at the top of `codegen.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ownership {
+    /// The holder has a +1 reference it must release or hand over.
+    Owned,
+    /// The reference belongs to a variable, parameter or capture slot.
+    Borrowed,
 }
 
-/// Convert DataType to runtime type tag (matches constants in runtime.rs)
-pub(crate) fn data_type_to_type_tag(data_type: &DataType) -> i8 {
-    match data_type {
-        DataType::Int => 0,         // TYPE_INT
-        DataType::Flt => 1,         // TYPE_FLT
-        DataType::Bool => 2,        // TYPE_BOOL
-        DataType::Str => 3,         // TYPE_STR
-        DataType::List { .. } => 4, // TYPE_LIST
-        DataType::Map { .. } => 5,  // TYPE_MAP
-        DataType::Range => 6,    // TYPE_RANGE
-        DataType::Struct(_) => 7,   // TYPE_STRUCT
-        DataType::Fn { .. } => 8,   // TYPE_CLOSURE
-        _ => 0,                     // Fallback to Int for unknown types
+/// What compiling an expression yields: the Cranelift value (none for
+/// `Unit`), its resolved Lift type, and who owns it if it is a heap value.
+#[derive(Clone, Debug)]
+pub(super) struct Operand {
+    pub value: Option<Value>,
+    pub ty: DataType,
+    pub ownership: Ownership,
+}
+
+impl Operand {
+    pub fn unit() -> Self {
+        Self {
+            value: None,
+            ty: DataType::Unit,
+            ownership: Ownership::Borrowed,
+        }
+    }
+
+    pub fn owned(value: Value, ty: DataType) -> Self {
+        Self {
+            value: Some(value),
+            ty,
+            ownership: Ownership::Owned,
+        }
+    }
+
+    pub fn borrowed(value: Value, ty: DataType) -> Self {
+        Self {
+            value: Some(value),
+            ty,
+            ownership: Ownership::Borrowed,
+        }
+    }
+
+    /// A heap value the holder must release or hand over.
+    pub fn is_owned_heap(&self) -> bool {
+        self.value.is_some() && self.ownership == Ownership::Owned && is_heap_type(&self.ty)
+    }
+
+    /// A heap value that belongs to a slot; retain it to keep it.
+    pub fn is_borrowed_heap(&self) -> bool {
+        self.value.is_some() && self.ownership == Ownership::Borrowed && is_heap_type(&self.ty)
     }
 }
 
-/// Convert Lift DataType to Cranelift Type
-pub(crate) fn data_type_to_cranelift_type(dt: &DataType, pointer_type: Type) -> Type {
-    match dt {
+/// A variable's stack slot. Slots are keyed by symbol index, so a shadowing
+/// `let` in a nested block and a variable whose type differs between scopes
+/// each get their own.
+#[derive(Clone, Debug)]
+pub(super) struct VarInfo {
+    pub slot: StackSlot,
+    /// Resolved Lift type of the value in the slot.
+    pub ty: DataType,
+    /// Cranelift type used to load and store the slot.
+    pub cl_ty: Type,
+    /// A parameter or capture: it is never released by the function that
+    /// receives it (a `cpy` parameter owns a retained copy and is released
+    /// like a local instead).
+    pub is_param: bool,
+}
+
+/// The runtime type tag of a resolved type (the constants in
+/// `runtime/mod.rs`), or `None` for a type that has no runtime value
+/// (`Unit`) or is not resolved.
+pub(super) fn data_type_to_type_tag(data_type: &DataType) -> Option<i8> {
+    use crate::runtime::*;
+    Some(match data_type {
+        DataType::Int => TYPE_INT,
+        DataType::Flt => TYPE_FLT,
+        DataType::Bool => TYPE_BOOL,
+        DataType::Str => TYPE_STR,
+        DataType::List { .. } => TYPE_LIST,
+        DataType::Map { .. } => TYPE_MAP,
+        DataType::Range => TYPE_RANGE,
+        DataType::Struct(_) => TYPE_STRUCT,
+        DataType::Fn { .. } => TYPE_CLOSURE,
+        DataType::Unit | DataType::Unsolved | DataType::TypeRef(_) => return None,
+    })
+}
+
+/// The Cranelift type a value of a resolved Lift type is held in: `I64` for
+/// `Int` and `Bool`, `F64` for `Flt`, the pointer type for every heap type.
+/// `None` for a type that has no value (`Unit`) or is not resolved.
+pub(super) fn data_type_to_cranelift_type(
+    data_type: &DataType,
+    pointer_type: Type,
+) -> Option<Type> {
+    Some(match data_type {
         DataType::Int | DataType::Bool => types::I64,
         DataType::Flt => types::F64,
-        DataType::Str => pointer_type,
-        DataType::List { .. } => pointer_type,
-        DataType::Map { .. } => pointer_type,
-        DataType::Range => pointer_type,
-        DataType::Unsolved => types::I64,      // Fallback
-        DataType::TypeRef(_) => pointer_type,  // User-defined types treated as pointers for now
-        DataType::Struct(_) => pointer_type, // Structs as pointers
-        DataType::Fn { .. } => pointer_type, // Function pointers
-        DataType::Unit => types::I64,        // Unit carries a dummy 0
-    }
-}
-
-/// Resolve type aliases to their underlying types
-pub(crate) fn resolve_type_alias(data_type: &DataType, symbols: &SymbolTable) -> DataType {
-    let mut resolved = data_type.clone();
-    let mut visited = std::collections::HashSet::new();
-
-    while let DataType::TypeRef(name) = &resolved {
-        // Prevent infinite loops
-        if !visited.insert(name.clone()) {
-            break;
-        }
-
-        // Look up the type in all scopes (start from the deepest scope)
-        let mut found = None;
-        for scope_idx in (0..symbols.scope_count()).rev() {
-            if let Some(underlying_type) = symbols.lookup_type(name, scope_idx) {
-                found = Some(underlying_type);
-                break;
-            }
-        }
-
-        if let Some(underlying_type) = found {
-            resolved = underlying_type;
-        } else {
-            // Type not found, leave as TypeRef
-            break;
-        }
-    }
-
-    resolved
+        DataType::Str
+        | DataType::List { .. }
+        | DataType::Map { .. }
+        | DataType::Range
+        | DataType::Struct(_)
+        | DataType::Fn { .. } => pointer_type,
+        DataType::Unit | DataType::Unsolved | DataType::TypeRef(_) => return None,
+    })
 }

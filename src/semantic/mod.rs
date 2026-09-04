@@ -38,6 +38,9 @@ pub enum CompileErrorType {
     Structure,
     Name,
     TypeCheck,
+    /// The JIT backend could not compile a program that passed analysis
+    /// (an internal inconsistency or an unsupported construct).
+    Codegen,
 }
 
 impl CompileErrorType {
@@ -47,6 +50,7 @@ impl CompileErrorType {
             CompileErrorType::TypeCheck => "Type check Error",
             CompileErrorType::Name => "Name Error",
             CompileErrorType::Structure => "Structure Error",
+            CompileErrorType::Codegen => "Compilation Error",
         }
         .to_string()
     }
@@ -85,6 +89,12 @@ impl CompileError {
 
     pub fn typecheck(msg: &str, span: impl Into<Span>) -> Self {
         Self::new(CompileErrorType::TypeCheck, msg, span)
+    }
+
+    /// A failure in the JIT backend, located at the expression being
+    /// compiled when it happened.
+    pub fn codegen(msg: &str, span: impl Into<Span>) -> Self {
+        Self::new(CompileErrorType::Codegen, msg, span)
     }
 
     /// An inconsistency in the analyser itself (for example a type left

@@ -1,1438 +1,668 @@
-// Function compilation methods for Cranelift code generation
+//! Functions: collecting every lambda in the program, capture analysis,
+//! declaring and compiling bodies and thunks, direct and indirect calls,
+//! method calls, and materialising closures.
+//!
+//! Every function — a named `function`, a method, or an anonymous `Lambda`
+//! — is compiled once as a body `(params..., captures...) -> ret` and once
+//! as a thunk `(closure, params...) -> ret` that unpacks the captures from a
+//! closure record and calls the body. Direct calls go to the body and pass
+//! the captures from the caller's slots; a function used as a value becomes
+//! a closure record over its thunk, and calls through an `Fn` value go
+//! through the thunk. Functions are keyed by their lambda's environment
+//! scope, which is unique, so same-named functions in different scopes do
+//! not collide.
 
-use super::types::VarInfo;
-use super::CodeGenerator;
+use super::codegen::{visit, Capture, CodeGenerator, FnCtx, FnInfo, FnParam};
+use super::runtime::Rt;
+use super::types::{data_type_to_cranelift_type, Operand};
 use crate::compile_types::is_heap_type;
+use crate::semantic::{resolve_type, CompileError};
 use crate::symboltable::SymbolTable;
-use crate::syntax::{DataType, Expr, Function};
+use crate::syntax::{DataType, Expr, Function, KeywordArg, Span};
 use cranelift::prelude::*;
-use cranelift_codegen::ir::{FuncRef, Type};
-use cranelift_module::Module;
-use std::collections::{HashMap, HashSet};
+use cranelift_module::{Linkage, Module};
+use std::collections::{BTreeSet, HashMap};
 
-impl<'a, M: Module> CodeGenerator<'a, M> {
-    // ----- Capture (free variable) analysis ----------------------------------
-    // A function "captures" a variable if it references the variable but doesn't
-    // declare it locally and it isn't one of the function's parameters. We
-    // close over captures at compile time by appending each capture as a
-    // hidden parameter to the function's signature, and by passing the
-    // capture's current value at every call site. Transitive captures
-    // (function A calls B, B captures X → A also needs X) are computed by
-    // iterating to a fixed point.
+/// A function found in the program, before it is declared.
+struct LambdaDef<'e> {
+    env: usize,
+    name: String,
+    function: &'e Function,
+    span: Span,
+}
 
-    /// Walk an expression tree and record every name read as a Variable.
-    fn collect_variable_refs(expr: &Expr, vars: &mut HashSet<String>) {
-        match expr {
-            Expr::Variable { name, .. } => {
-                vars.insert(name.clone());
-            }
-            Expr::Program { body, .. } | Expr::Block { body, .. } => {
-                for e in body {
-                    Self::collect_variable_refs(e, vars);
-                }
-            }
-            Expr::If {
-                cond,
-                then,
-                final_else,
+impl LambdaDef<'_> {
+    /// The unique name of the body in the module.
+    fn mangled(&self) -> String {
+        format!("{}__env{}", self.name, self.env)
+    }
+}
+
+/// Every function in `expr` (named, method or anonymous, at any depth), in
+/// source order.
+fn collect_lambdas<'e>(expr: &'e Expr, out: &mut Vec<LambdaDef<'e>>) {
+    match expr {
+        Expr::DefineFunction {
+            fn_name,
+            value,
+            span,
+            ..
+        } => match value.as_ref() {
+            Expr::Lambda {
+                value: function,
+                environment,
                 ..
             } => {
-                Self::collect_variable_refs(cond, vars);
-                Self::collect_variable_refs(then, vars);
-                Self::collect_variable_refs(final_else, vars);
+                out.push(LambdaDef {
+                    env: *environment,
+                    name: fn_name.clone(),
+                    function,
+                    span: *span,
+                });
+                collect_lambdas(&function.body, out);
             }
-            Expr::While { cond, body, .. } => {
-                Self::collect_variable_refs(cond, vars);
-                Self::collect_variable_refs(body, vars);
+            other => collect_lambdas(other, out),
+        },
+        Expr::Lambda {
+            value: function,
+            environment,
+            span,
+        } => {
+            out.push(LambdaDef {
+                env: *environment,
+                name: "lambda".to_string(),
+                function,
+                span: *span,
+            });
+            collect_lambdas(&function.body, out);
+        }
+        _ => expr.for_each_child(&mut |child| collect_lambdas(child, out)),
+    }
+}
+
+/// The `Function` of the function symbol at `index`, if it is one.
+fn function_at(symbols: &SymbolTable, index: (usize, usize)) -> Option<(&Function, usize)> {
+    let lambda = match symbols.get_symbol_value(&index)? {
+        Expr::DefineFunction { value, .. } => value.as_ref(),
+        other => other,
+    };
+    match lambda {
+        Expr::Lambda {
+            value, environment, ..
+        } => Some((value, *environment)),
+        _ => None,
+    }
+}
+
+/// The environment scope of the user function at symbol `index`, or `None`
+/// for a built-in method or a variable.
+fn user_function_env(symbols: &SymbolTable, index: (usize, usize)) -> Option<usize> {
+    match function_at(symbols, index) {
+        Some((function, env)) if function.builtin.is_none() => Some(env),
+        _ => None,
+    }
+}
+
+/// What a function body refers to outside itself: variables (candidate
+/// captures) and other user functions (whose captures it inherits).
+#[derive(Default)]
+struct References {
+    variables: BTreeSet<(usize, usize)>,
+    functions: BTreeSet<usize>,
+}
+
+impl References {
+    /// Note a reference to symbol `index` from inside the lambda with
+    /// environment `env`.
+    fn note(&mut self, symbols: &SymbolTable, env: usize, index: (usize, usize)) {
+        if symbols.is_function(&index) {
+            if let Some(callee_env) = user_function_env(symbols, index) {
+                self.functions.insert(callee_env);
             }
-            Expr::Let { value, .. } | Expr::Assign { value, .. } => {
-                Self::collect_variable_refs(value, vars);
-            }
-            Expr::BinaryExpr { left, right, .. } => {
-                Self::collect_variable_refs(left, vars);
-                Self::collect_variable_refs(right, vars);
-            }
-            Expr::UnaryExpr { expr, .. } => {
-                Self::collect_variable_refs(expr, vars);
-            }
-            Expr::Call { args, .. } => {
-                for a in args {
-                    Self::collect_variable_refs(&a.value, vars);
-                }
-            }
-            Expr::MethodCall { receiver, args, .. } => {
-                Self::collect_variable_refs(receiver, vars);
-                for a in args {
-                    Self::collect_variable_refs(&a.value, vars);
-                }
-            }
-            Expr::Output { data, .. } => {
-                for e in data {
-                    Self::collect_variable_refs(e, vars);
-                }
-            }
-            Expr::Len { expr, .. } => Self::collect_variable_refs(expr, vars),
-            Expr::Index { expr, index, .. } => {
-                Self::collect_variable_refs(expr, vars);
-                Self::collect_variable_refs(index, vars);
-            }
-            Expr::ListLiteral { data, .. } => {
-                for e in data {
-                    Self::collect_variable_refs(e, vars);
-                }
-            }
-            Expr::MapLiteral { data, .. } => {
-                for (_k, v) in data {
-                    Self::collect_variable_refs(v, vars);
-                }
-            }
-            Expr::StructLiteral { fields, .. } => {
-                for (_n, v) in fields {
-                    Self::collect_variable_refs(v, vars);
-                }
-            }
-            Expr::FieldAccess { expr, .. } => Self::collect_variable_refs(expr, vars),
-            Expr::FieldAssign { expr, value, .. } => {
-                Self::collect_variable_refs(expr, vars);
-                Self::collect_variable_refs(value, vars);
-            }
-            _ => {} // Literals, RuntimeData, Lambda body (handled separately), etc.
+        } else if !symbols.scope_is_within(index.0, env) {
+            self.variables.insert(index);
         }
     }
+}
 
-    /// Names that are *introduced* in this body via `let`. Anything outside
-    /// these (and outside the function's own parameters) is a candidate
-    /// capture. Note: this descends into if/while bodies but NOT into nested
-    /// Lambda/DefineFunction (those are separate scopes).
-    fn collect_local_declarations(expr: &Expr, locals: &mut HashSet<String>) {
-        match expr {
-            Expr::Let {
-                var_name, value, ..
-            } => {
-                locals.insert(var_name.clone());
-                Self::collect_local_declarations(value, locals);
+/// The variables and functions a lambda with environment `env` refers to,
+/// nested function bodies included. A variable counts only when it lives
+/// outside the lambda's own scope subtree; a reference to a function symbol
+/// (a call or a use as a value) brings that function's captures along.
+fn references(body: &Expr, env: usize, symbols: &SymbolTable) -> References {
+    let mut refs = References::default();
+    visit(body, &mut |node| match node {
+        Expr::Variable { index, .. }
+        | Expr::Call { index, .. }
+        | Expr::Assign { index, .. }
+        | Expr::FieldAssign { index, .. } => refs.note(symbols, env, *index),
+        Expr::MethodCall { fn_index, .. } => refs.note(symbols, env, *fn_index),
+        Expr::Lambda { environment, .. } => {
+            refs.functions.insert(*environment);
+        }
+        _ => {}
+    });
+    refs
+}
+
+/// The captures of every function: its own outside references plus, to a
+/// fixed point, those of every function it refers to that are not visible
+/// from inside it.
+fn analyze_captures(
+    defs: &[LambdaDef<'_>],
+    symbols: &SymbolTable,
+) -> HashMap<usize, Vec<(usize, usize)>> {
+    let refs: HashMap<usize, References> = defs
+        .iter()
+        .map(|def| (def.env, references(&def.function.body, def.env, symbols)))
+        .collect();
+    let mut captures: HashMap<usize, BTreeSet<(usize, usize)>> = refs
+        .iter()
+        .map(|(env, r)| (*env, r.variables.clone()))
+        .collect();
+    loop {
+        let mut changed = false;
+        for def in defs {
+            let inherited: Vec<(usize, usize)> = refs[&def.env]
+                .functions
+                .iter()
+                .filter(|callee| **callee != def.env)
+                .flat_map(|callee| captures.get(callee).into_iter().flatten().copied())
+                .filter(|index| !symbols.scope_is_within(index.0, def.env))
+                .collect();
+            let own = captures.entry(def.env).or_default();
+            for index in inherited {
+                changed |= own.insert(index);
             }
-            Expr::Program { body, .. } | Expr::Block { body, .. } => {
-                for e in body {
-                    Self::collect_local_declarations(e, locals);
-                }
-            }
-            Expr::If {
-                cond,
-                then,
-                final_else,
-                ..
-            } => {
-                Self::collect_local_declarations(cond, locals);
-                Self::collect_local_declarations(then, locals);
-                Self::collect_local_declarations(final_else, locals);
-            }
-            Expr::While { cond, body, .. } => {
-                Self::collect_local_declarations(cond, locals);
-                Self::collect_local_declarations(body, locals);
-            }
-            _ => {}
+        }
+        if !changed {
+            break;
         }
     }
+    captures
+        .into_iter()
+        .map(|(env, set)| (env, set.into_iter().collect()))
+        .collect()
+}
 
-    /// Names of every function called inside this body. Used to propagate
-    /// transitive captures: if I call B and B captures X, I also need X.
-    fn collect_function_calls(expr: &Expr, calls: &mut HashSet<String>) {
-        match expr {
-            Expr::Call { fn_name, args, .. } => {
-                calls.insert(fn_name.clone());
-                for a in args {
-                    Self::collect_function_calls(&a.value, calls);
-                }
-            }
-            Expr::Program { body, .. } | Expr::Block { body, .. } => {
-                for e in body {
-                    Self::collect_function_calls(e, calls);
-                }
-            }
-            Expr::If {
-                cond,
-                then,
-                final_else,
-                ..
-            } => {
-                Self::collect_function_calls(cond, calls);
-                Self::collect_function_calls(then, calls);
-                Self::collect_function_calls(final_else, calls);
-            }
-            Expr::While { cond, body, .. } => {
-                Self::collect_function_calls(cond, calls);
-                Self::collect_function_calls(body, calls);
-            }
-            Expr::Let { value, .. } | Expr::Assign { value, .. } => {
-                Self::collect_function_calls(value, calls);
-            }
-            Expr::BinaryExpr { left, right, .. } => {
-                Self::collect_function_calls(left, calls);
-                Self::collect_function_calls(right, calls);
-            }
-            Expr::UnaryExpr { expr, .. } => Self::collect_function_calls(expr, calls),
-            Expr::MethodCall { receiver, args, .. } => {
-                Self::collect_function_calls(receiver, calls);
-                for a in args {
-                    Self::collect_function_calls(&a.value, calls);
-                }
-            }
-            Expr::Output { data, .. } => {
-                for e in data {
-                    Self::collect_function_calls(e, calls);
-                }
-            }
-            Expr::Len { expr, .. } => Self::collect_function_calls(expr, calls),
-            Expr::Index { expr, index, .. } => {
-                Self::collect_function_calls(expr, calls);
-                Self::collect_function_calls(index, calls);
-            }
-            Expr::ListLiteral { data, .. } => {
-                for e in data {
-                    Self::collect_function_calls(e, calls);
-                }
-            }
-            Expr::MapLiteral { data, .. } => {
-                for (_k, v) in data {
-                    Self::collect_function_calls(v, calls);
-                }
-            }
-            Expr::StructLiteral { fields, .. } => {
-                for (_n, v) in fields {
-                    Self::collect_function_calls(v, calls);
-                }
-            }
-            Expr::FieldAccess { expr, .. } => Self::collect_function_calls(expr, calls),
-            Expr::FieldAssign { expr, value, .. } => {
-                Self::collect_function_calls(expr, calls);
-                Self::collect_function_calls(value, calls);
-            }
-            _ => {}
+/// The Cranelift type of a value of resolved type `ty`, as a codegen error
+/// at `span` when it has none.
+fn value_type<M: Module>(module: &M, ty: &DataType, span: Span) -> Result<Type, CompileError> {
+    data_type_to_cranelift_type(ty, module.target_config().pointer_type())
+        .ok_or_else(|| CompileError::codegen(&format!("type {ty} has no runtime value"), span))
+}
+
+/// The signature `(closure, params...) -> ret` of an `Fn` value — the
+/// thunk's signature, and the one indirect calls use. `declare_function`
+/// derives a body's signature the same way (minus the closure, plus the
+/// captures), so all three agree on how a `Unit` result is passed: not at
+/// all.
+fn fn_value_signature<M: Module>(
+    module: &M,
+    params: &[DataType],
+    ret: &DataType,
+    span: Span,
+) -> Result<Signature, CompileError> {
+    let mut sig = module.make_signature();
+    sig.params
+        .push(AbiParam::new(module.target_config().pointer_type()));
+    for p in params {
+        sig.params.push(AbiParam::new(value_type(module, p, span)?));
+    }
+    if !matches!(ret, DataType::Unit) {
+        sig.returns
+            .push(AbiParam::new(value_type(module, ret, span)?));
+    }
+    Ok(sig)
+}
+
+impl<M: Module> CodeGenerator<'_, M> {
+    /// Find, analyse, declare and compile every function in `expr`.
+    pub(super) fn compile_functions(
+        &mut self,
+        expr: &Expr,
+        symbols: &SymbolTable,
+    ) -> Result<(), CompileError> {
+        let mut defs = Vec::new();
+        collect_lambdas(expr, &mut defs);
+        let captures = analyze_captures(&defs, symbols);
+
+        // Declare everything first so bodies can call each other in any order.
+        for def in &defs {
+            let info = self.declare_function(def, captures.get(&def.env), symbols)?;
+            self.program.functions.insert(def.env, info);
         }
+        for def in &defs {
+            self.compile_function_body(def, symbols)?;
+            self.compile_thunk(def, symbols)?;
+        }
+        Ok(())
     }
 
-    /// Variables this function references but neither declares nor takes as a
-    /// parameter — its DIRECT captures.
-    pub(super) fn find_direct_captured_variables(function: &Function) -> Vec<String> {
-        let mut referenced = HashSet::new();
-        Self::collect_variable_refs(&function.body, &mut referenced);
-
-        let params: HashSet<String> = function.params.iter().map(|p| p.name.clone()).collect();
-        let mut locals = HashSet::new();
-        Self::collect_local_declarations(&function.body, &mut locals);
-
-        referenced
+    /// Declare the body and thunk of `def` in the module.
+    fn declare_function(
+        &mut self,
+        def: &LambdaDef<'_>,
+        captures: Option<&Vec<(usize, usize)>>,
+        symbols: &SymbolTable,
+    ) -> Result<FnInfo, CompileError> {
+        let resolve = |ty: &DataType, scope: usize| {
+            resolve_type(ty, symbols, scope).map_err(|e| {
+                CompileError::codegen(&format!("in function '{}': {e}", def.name), def.span)
+            })
+        };
+        let params = def
+            .function
+            .params
+            .iter()
+            .map(|p| {
+                Ok(FnParam {
+                    index: p.index,
+                    ty: resolve(&p.data_type, def.env)?,
+                    copy: p.copy,
+                })
+            })
+            .collect::<Result<Vec<_>, CompileError>>()?;
+        let captures = captures
             .into_iter()
-            .filter(|v| !params.contains(v) && !locals.contains(v))
+            .flatten()
+            .map(|&index| {
+                let declared = symbols.get_symbol_type(&index).ok_or_else(|| {
+                    CompileError::codegen(
+                        &format!(
+                            "in function '{}': captured symbol {index:?} has no type",
+                            def.name
+                        ),
+                        def.span,
+                    )
+                })?;
+                Ok(Capture {
+                    index,
+                    ty: resolve(&declared, index.0)?,
+                })
+            })
+            .collect::<Result<Vec<_>, CompileError>>()?;
+        let ret = resolve(&def.function.return_type, def.env)?;
+
+        let mut sig = self.module.make_signature();
+        for ty in params
+            .iter()
+            .map(|p| &p.ty)
+            .chain(captures.iter().map(|c| &c.ty))
+        {
+            sig.params
+                .push(AbiParam::new(value_type(&*self.module, ty, def.span)?));
+        }
+        if !matches!(ret, DataType::Unit) {
+            sig.returns
+                .push(AbiParam::new(value_type(&*self.module, &ret, def.span)?));
+        }
+        let param_types: Vec<DataType> = params.iter().map(|p| p.ty.clone()).collect();
+        let thunk_sig = fn_value_signature(&*self.module, &param_types, &ret, def.span)?;
+
+        let mangled = def.mangled();
+        let mut declare = |name: &str, sig: &Signature| {
+            self.module
+                .declare_function(name, Linkage::Local, sig)
+                .map_err(|e| {
+                    CompileError::codegen(&format!("cannot declare {name}: {e}"), def.span)
+                })
+        };
+        let func_id = declare(&mangled, &sig)?;
+        let thunk_id = declare(&format!("{mangled}__thunk"), &thunk_sig)?;
+        Ok(FnInfo {
+            env: def.env,
+            display_name: def.name.clone(),
+            func_id,
+            thunk_id,
+            sig,
+            params,
+            captures,
+            ret,
+        })
+    }
+
+    /// Compile the body of `def`: parameters and captures become slots that
+    /// the body borrows (a `cpy` heap parameter is retained and owned), the
+    /// body block yields an owned value, and that value is returned.
+    fn compile_function_body(
+        &mut self,
+        def: &LambdaDef<'_>,
+        symbols: &SymbolTable,
+    ) -> Result<(), CompileError> {
+        let info = self.program.functions[&def.env].clone();
+        let body = &def.function.body;
+        let span = def.span;
+        self.build_function(
+            symbols,
+            info.sig.clone(),
+            &def.mangled(),
+            info.func_id,
+            |cg| {
+                let entry = cg.builder.create_block();
+                cg.builder.append_block_params_for_function_params(entry);
+                cg.builder.switch_to_block(entry);
+                cg.builder.seal_block(entry);
+                cg.scope = info.env;
+                let block_params = cg.builder.block_params(entry).to_vec();
+
+                // The function's own scope holds its parameters and captures;
+                // only `cpy` parameters are owned and released at exit.
+                cg.push_frame();
+                let mut values = block_params.into_iter();
+                for p in &info.params {
+                    let value = values.next().expect("one block param per parameter");
+                    if p.copy && is_heap_type(&p.ty) {
+                        cg.emit_retain(value, &p.ty);
+                    }
+                    cg.declare_var(p.index, p.ty.clone(), value, !p.copy, span)?;
+                }
+                for c in &info.captures {
+                    let value = values.next().expect("one block param per capture");
+                    cg.declare_var(c.index, c.ty.clone(), value, true, span)?;
+                }
+
+                let result = cg.compile(body)?;
+                let result = cg.make_owned(result)?;
+                cg.pop_frame()?;
+                if matches!(info.ret, DataType::Unit) {
+                    // A Unit function has nothing to return; a value the body
+                    // happens to produce is discarded.
+                    cg.release_owned(&result)?;
+                    cg.builder.ins().return_(&[]);
+                } else {
+                    let value = cg.value_of(&result, span, "the function body")?;
+                    cg.builder.ins().return_(&[value]);
+                }
+                Ok(())
+            },
+        )
+    }
+
+    /// Compile the thunk of `def`: load each capture from the closure
+    /// record and call the body with the visible arguments followed by the
+    /// captures.
+    fn compile_thunk(
+        &mut self,
+        def: &LambdaDef<'_>,
+        symbols: &SymbolTable,
+    ) -> Result<(), CompileError> {
+        let info = self.program.functions[&def.env].clone();
+        let param_types: Vec<DataType> = info.params.iter().map(|p| p.ty.clone()).collect();
+        let sig = fn_value_signature(&*self.module, &param_types, &info.ret, def.span)?;
+        let name = format!("{}__thunk", def.mangled());
+        let span = def.span;
+        self.build_function(symbols, sig, &name, info.thunk_id, |cg| {
+            let entry = cg.builder.create_block();
+            cg.builder.append_block_params_for_function_params(entry);
+            cg.builder.switch_to_block(entry);
+            cg.builder.seal_block(entry);
+            let block_params = cg.builder.block_params(entry).to_vec();
+            let closure = block_params[0];
+            let mut args: Vec<Value> = block_params[1..].to_vec();
+            for (i, c) in info.captures.iter().enumerate() {
+                let i = cg.builder.ins().iconst(types::I64, i as i64);
+                let raw = cg.call_rt_value(Rt::ClosureGetCapture, &[closure, i], span)?;
+                args.push(cg.unpack_runtime_value(raw, &c.ty));
+            }
+            let body_ref = cg.user_ref(info.env, span)?;
+            let call = cg.builder.ins().call(body_ref, &args);
+            let results = cg.builder.inst_results(call).to_vec();
+            cg.builder.ins().return_(&results);
+            Ok(())
+        })
+    }
+}
+
+impl<'a, M: Module> FnCtx<'a, '_, M> {
+    /// The environment scope of the user function at symbol `index`.
+    pub(super) fn function_env(
+        &self,
+        index: (usize, usize),
+        name: &str,
+        span: Span,
+    ) -> Result<usize, CompileError> {
+        user_function_env(self.symbols, index).ok_or_else(|| {
+            CompileError::codegen(&format!("'{name}' is not a user-defined function"), span)
+        })
+    }
+
+    /// The `Function` of the callee at symbol `index`.
+    fn callee(
+        &self,
+        index: (usize, usize),
+        name: &str,
+        span: Span,
+    ) -> Result<&'a Function, CompileError> {
+        match function_at(self.symbols, index) {
+            Some((function, _)) => Ok(function),
+            None => self.fail(span, format!("'{name}' is not a function")),
+        }
+    }
+
+    /// Evaluate `args` in source order.
+    fn compile_args(&mut self, args: &[KeywordArg]) -> Result<Vec<Option<Operand>>, CompileError> {
+        args.iter()
+            .map(|arg| {
+                self.compile_value(&arg.value, &format!("argument '{}'", arg.name))
+                    .map(Some)
+            })
             .collect()
     }
 
-    /// Direct captures plus everything called functions need that we haven't
-    /// already provided locally.
-    pub(super) fn find_captured_variables_with_transitive(
-        function: &Function,
-        all_captures: &HashMap<String, Vec<String>>,
-    ) -> Vec<String> {
-        let mut captures: HashSet<String> = Self::find_direct_captured_variables(function)
-            .into_iter()
-            .collect();
-
-        let params: HashSet<String> = function.params.iter().map(|p| p.name.clone()).collect();
-        let mut locals = HashSet::new();
-        Self::collect_local_declarations(&function.body, &mut locals);
-
-        let mut calls = HashSet::new();
-        Self::collect_function_calls(&function.body, &mut calls);
-
-        for callee in &calls {
-            if let Some(callee_caps) = all_captures.get(callee) {
-                for cap in callee_caps {
-                    if !params.contains(cap) && !locals.contains(cap) {
-                        captures.insert(cap.clone());
+    /// Reorder evaluated arguments into parameter order. The checker has
+    /// validated the names. `receiver` is a method receiver that binds to
+    /// `self` without appearing among `args`.
+    fn bind_by_name(
+        &self,
+        param_names: impl Iterator<Item = &'a str>,
+        args: &[KeywordArg],
+        mut evaluated: Vec<Option<Operand>>,
+        mut receiver: Option<Operand>,
+        span: Span,
+    ) -> Result<Vec<Operand>, CompileError> {
+        param_names
+            .map(|name| {
+                if name == "self" {
+                    if let Some(receiver) = receiver.take() {
+                        return Ok(receiver);
                     }
                 }
-            }
-        }
-
-        captures.into_iter().collect()
-    }
-
-    /// Collect all function definitions from an expression tree
-    pub(super) fn collect_function_definitions<'e>(
-        &self,
-        expr: &'e Expr,
-        functions: &mut Vec<(&'e str, &'e Expr)>,
-    ) {
-        match expr {
-            Expr::DefineFunction { fn_name, value, .. } => {
-                functions.push((fn_name, value));
-            }
-            Expr::Program { body, .. } | Expr::Block { body, .. } => {
-                for e in body {
-                    self.collect_function_definitions(e, functions);
-                }
-            }
-            Expr::If {
-                cond,
-                then,
-                final_else,
-                ..
-            } => {
-                self.collect_function_definitions(cond, functions);
-                self.collect_function_definitions(then, functions);
-                self.collect_function_definitions(final_else, functions);
-            }
-            Expr::While { cond, body, .. } => {
-                self.collect_function_definitions(cond, functions);
-                self.collect_function_definitions(body, functions);
-            }
-            Expr::Let { value, .. } => {
-                self.collect_function_definitions(value, functions);
-            }
-            Expr::Assign { value, .. } => {
-                self.collect_function_definitions(value, functions);
-            }
-            _ => {} // Other expressions don't contain function definitions
-        }
-    }
-
-    /// Walk the AST and collect every *anonymous* lambda — a Lambda
-    /// expression that isn't the immediate value of a `DefineFunction`. Each
-    /// gets a generated name (`__lambda_0`, `__lambda_1`, …); the caller
-    /// compiles them as ordinary functions and uses the assigned name to
-    /// look up the function pointer when the Lambda is used as a value.
-    pub(super) fn collect_anonymous_lambdas<'e>(
-        &self,
-        expr: &'e Expr,
-        lambdas: &mut Vec<(String, &'e Expr, usize)>,
-        counter: &mut usize,
-    ) {
-        match expr {
-            Expr::Lambda { environment, .. } => {
-                // Name by environment ID (unique per lambda) so use sites can
-                // derive the function name from `Expr::Lambda { environment }`
-                // without an extra map. Counter kept only for ordering stability.
-                let _ = *counter;
-                *counter += 1;
-                let name = format!("__lambda_env{}", *environment);
-                lambdas.push((name, expr, *environment));
-            }
-            // Skip the lambda that's the immediate value of a named function;
-            // those are collected by collect_function_definitions. Still
-            // recurse into the body to find lambdas nested inside.
-            Expr::DefineFunction { value, .. } => {
-                if let Expr::Lambda { value: func, .. } = value.as_ref() {
-                    self.collect_anonymous_lambdas(&func.body, lambdas, counter);
-                }
-            }
-            Expr::Program { body, .. } | Expr::Block { body, .. } => {
-                for e in body {
-                    self.collect_anonymous_lambdas(e, lambdas, counter);
-                }
-            }
-            Expr::If {
-                cond,
-                then,
-                final_else,
-                ..
-            } => {
-                self.collect_anonymous_lambdas(cond, lambdas, counter);
-                self.collect_anonymous_lambdas(then, lambdas, counter);
-                self.collect_anonymous_lambdas(final_else, lambdas, counter);
-            }
-            Expr::While { cond, body, .. } => {
-                self.collect_anonymous_lambdas(cond, lambdas, counter);
-                self.collect_anonymous_lambdas(body, lambdas, counter);
-            }
-            Expr::Let { value, .. } => {
-                self.collect_anonymous_lambdas(value, lambdas, counter);
-            }
-            Expr::Assign { value, .. } => {
-                self.collect_anonymous_lambdas(value, lambdas, counter);
-            }
-            Expr::Call { args, .. } => {
-                for arg in args {
-                    self.collect_anonymous_lambdas(&arg.value, lambdas, counter);
-                }
-            }
-            Expr::MethodCall { receiver, args, .. } => {
-                self.collect_anonymous_lambdas(receiver, lambdas, counter);
-                for arg in args {
-                    self.collect_anonymous_lambdas(&arg.value, lambdas, counter);
-                }
-            }
-            Expr::BinaryExpr { left, right, .. } => {
-                self.collect_anonymous_lambdas(left, lambdas, counter);
-                self.collect_anonymous_lambdas(right, lambdas, counter);
-            }
-            Expr::UnaryExpr { expr, .. } => {
-                self.collect_anonymous_lambdas(expr, lambdas, counter);
-            }
-            Expr::ListLiteral { data, .. } => {
-                for e in data {
-                    self.collect_anonymous_lambdas(e, lambdas, counter);
-                }
-            }
-            Expr::Index { expr, index, .. } => {
-                self.collect_anonymous_lambdas(expr, lambdas, counter);
-                self.collect_anonymous_lambdas(index, lambdas, counter);
-            }
-            Expr::StructLiteral { fields, .. } => {
-                for (_, value) in fields {
-                    self.collect_anonymous_lambdas(value, lambdas, counter);
-                }
-            }
-            Expr::FieldAccess { expr, .. } => {
-                self.collect_anonymous_lambdas(expr, lambdas, counter);
-            }
-            Expr::FieldAssign { expr, value, .. } => {
-                self.collect_anonymous_lambdas(expr, lambdas, counter);
-                self.collect_anonymous_lambdas(value, lambdas, counter);
-            }
-            Expr::Output { data, .. } => {
-                for e in data {
-                    self.collect_anonymous_lambdas(e, lambdas, counter);
-                }
-            }
-            Expr::Len { expr, .. } => {
-                self.collect_anonymous_lambdas(expr, lambdas, counter);
-            }
-            _ => {} // Literals, variables, etc. don't contain lambdas
-        }
-    }
-
-    /// Walk the function body, find every heap-typed `let` binding, allocate
-    /// its stack slot in the entry block, zero-initialize it, and pre-register
-    /// it in `variables`.
-    ///
-    /// Why: in straight-line code compile_let's "new variable" path skips the
-    /// release-old step. That's fine the first time the let runs, but inside a
-    /// while/recursion-driven loop the let's IR runs many times and each
-    /// repeat overwrites the slot without releasing the previous heap value —
-    /// every iteration's allocation leaks. Pre-allocating and zero-initing
-    /// forces compile_let into its rebind path, which does load-release-store
-    /// and (because the slot starts at NULL) safely no-ops on the very first
-    /// iteration.
-    ///
-    /// Detecting "is this let in a loop?" without analyzing control flow would
-    /// duplicate scope tracking we don't have, so we just promote *every*
-    /// heap let. The cost is a single i64 store at function entry per heap
-    /// let — negligible.
-    pub(super) fn pre_allocate_heap_let_slots(
-        builder: &mut FunctionBuilder,
-        body: &Expr,
-        symbols: &SymbolTable,
-        variables: &mut HashMap<String, VarInfo>,
-        pointer_type: Type,
-    ) {
-        Self::collect_heap_lets(body, symbols, variables, builder, pointer_type);
-    }
-
-    fn collect_heap_lets(
-        expr: &Expr,
-        symbols: &SymbolTable,
-        variables: &mut HashMap<String, VarInfo>,
-        builder: &mut FunctionBuilder,
-        pointer_type: Type,
-    ) {
-        match expr {
-            Expr::Let {
-                var_name,
-                data_type,
-                value,
-                ..
-            } => {
-                // Recurse into the value first (in case it contains nested lets,
-                // e.g. `let outer = if cond { let inner = [...]; inner } ...`).
-                Self::collect_heap_lets(value, symbols, variables, builder, pointer_type);
-
-                // Determine the declared/inferred type. If we can't, skip — the
-                // main compile_let path will deal with it (or error).
-                let raw_type = if !matches!(data_type, DataType::Unsolved) {
-                    data_type.clone()
-                } else if let Some(t) =
-                    crate::semantic::determine_type_with_symbols(value, symbols, 0)
-                {
-                    t
-                } else {
-                    return;
-                };
-                let lift_type = Self::resolve_type_alias(&raw_type, symbols);
-
-                if !is_heap_type(&lift_type) {
-                    return;
-                }
-
-                // Don't shadow an existing entry (e.g. if we already pre-allocated
-                // this name from an earlier sibling branch). The first one wins
-                // and compile_let will hit the rebind path either way.
-                if variables.contains_key(var_name) {
-                    return;
-                }
-
-                let cranelift_type = Self::data_type_to_cranelift_type(&lift_type, pointer_type);
-                let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    8,
-                    0,
-                ));
-                // Zero-init so the very first release sees a NULL pointer (no-op).
-                let zero = builder.ins().iconst(types::I64, 0);
-                builder.ins().stack_store(zero, slot, 0);
-
-                variables.insert(
-                    var_name.clone(),
-                    VarInfo {
-                        slot,
-                        cranelift_type,
-                        lift_type: Some(lift_type),
-                        is_param: false,
-                    },
-                );
-            }
-            Expr::Block { body, .. } | Expr::Program { body, .. } => {
-                for e in body {
-                    Self::collect_heap_lets(e, symbols, variables, builder, pointer_type);
-                }
-            }
-            Expr::If {
-                cond,
-                then,
-                final_else,
-                ..
-            } => {
-                Self::collect_heap_lets(cond, symbols, variables, builder, pointer_type);
-                Self::collect_heap_lets(then, symbols, variables, builder, pointer_type);
-                Self::collect_heap_lets(final_else, symbols, variables, builder, pointer_type);
-            }
-            Expr::While { cond, body, .. } => {
-                Self::collect_heap_lets(cond, symbols, variables, builder, pointer_type);
-                Self::collect_heap_lets(body, symbols, variables, builder, pointer_type);
-            }
-            Expr::Assign { value, .. } => {
-                Self::collect_heap_lets(value, symbols, variables, builder, pointer_type);
-            }
-            _ => {}
-        }
-    }
-
-    /// Declare a user function in the module: build its signature (including
-    /// hidden capture params), call `declare_function`, and remember both the
-    /// FuncId and the Signature on `self`. Idempotent — calling twice is a
-    /// no-op once the function is registered. This MUST run for every named
-    /// function and every anonymous lambda before any body is compiled, so
-    /// bodies can reference each other regardless of compile order.
-    pub(super) fn declare_user_function(
-        &mut self,
-        fn_name: &str,
-        lambda_expr: &Expr,
-        symbols: &SymbolTable,
-    ) -> Result<(), String> {
-        if self.function_refs.contains_key(fn_name) {
-            return Ok(());
-        }
-
-        let function = match lambda_expr {
-            Expr::Lambda { value, .. } => value,
-            _ => {
-                return Err(format!(
-                    "DefineFunction value must be a Lambda, got: {:?}",
-                    lambda_expr
-                ))
-            }
-        };
-
-        let mut sig = self.module.make_signature();
-        let pointer_type = self.module.target_config().pointer_type();
-
-        for param in &function.params {
-            let resolved_param_type = Self::resolve_type_alias(&param.data_type, symbols);
-            let param_type = Self::data_type_to_cranelift_type(&resolved_param_type, pointer_type);
-            sig.params.push(AbiParam::new(param_type));
-        }
-
-        // Append captured variables as HIDDEN parameters at the end of the
-        // signature. They're invisible at the source level — every call site
-        // passes the values from the caller's scope (see append_capture_args).
-        let captures: Vec<(String, DataType)> = self
-            .function_captures
-            .get(fn_name)
-            .cloned()
-            .unwrap_or_default();
-        for (_cap_name, cap_type) in &captures {
-            let resolved = Self::resolve_type_alias(cap_type, symbols);
-            sig.params
-                .push(AbiParam::new(Self::data_type_to_cranelift_type(
-                    &resolved,
-                    pointer_type,
-                )));
-        }
-
-        let resolved_return_type = Self::resolve_type_alias(&function.return_type, symbols);
-        let return_type = Self::data_type_to_cranelift_type(&resolved_return_type, pointer_type);
-        sig.returns.push(AbiParam::new(return_type));
-
-        let func_id = self
-            .module
-            .declare_function(fn_name, cranelift_module::Linkage::Local, &sig)
-            .map_err(|e| format!("Failed to declare function {}: {}", fn_name, e))?;
-
-        self.function_refs.insert(fn_name.to_string(), func_id);
-        self.function_sigs.insert(fn_name.to_string(), sig);
-
-        Ok(())
-    }
-
-    /// Compile a user-defined function body. Requires `declare_user_function`
-    /// to have already registered the function so its FuncId and Signature
-    /// are available in `self.function_refs` / `self.function_sigs`.
-    pub(super) fn compile_user_function(
-        &mut self,
-        fn_name: &str,
-        lambda_expr: &Expr,
-        symbols: &SymbolTable,
-    ) -> Result<(), String> {
-        // Idempotent declare — covers callers that haven't done a separate
-        // declare pass.
-        self.declare_user_function(fn_name, lambda_expr, symbols)?;
-
-        let function = match lambda_expr {
-            Expr::Lambda { value, .. } => value,
-            _ => {
-                return Err(format!(
-                    "DefineFunction value must be a Lambda, got: {:?}",
-                    lambda_expr
-                ))
-            }
-        };
-
-        let pointer_type = self.module.target_config().pointer_type();
-        let captures: Vec<(String, DataType)> = self
-            .function_captures
-            .get(fn_name)
-            .cloned()
-            .unwrap_or_default();
-
-        let func_id = *self.function_refs.get(fn_name).expect("declared above");
-        let sig = self
-            .function_sigs
-            .get(fn_name)
-            .cloned()
-            .expect("declared above");
-
-        // Create a new context for this function
-        let mut func_ctx = self.module.make_context();
-        func_ctx.func.signature = sig;
-
-        // Build the function body
-        {
-            let mut builder = FunctionBuilder::new(&mut func_ctx.func, &mut self.builder_context);
-
-            // Create entry block
-            let entry_block = builder.create_block();
-            builder.append_block_params_for_function_params(entry_block);
-            builder.switch_to_block(entry_block);
-            builder.seal_block(entry_block);
-
-            // Declare runtime functions in this function's scope
-            let mut runtime_refs = HashMap::new();
-            for (name, func_id) in &self.runtime_funcs {
-                let func_ref = self
-                    .module
-                    .declare_func_in_func(*func_id, &mut builder.func);
-                runtime_refs.insert(name.clone(), func_ref);
-            }
-
-            // Declare other user functions in this scope (for recursion and mutual recursion)
-            let mut user_func_refs = HashMap::new();
-            for (name, func_id) in &self.function_refs {
-                let func_ref = self
-                    .module
-                    .declare_func_in_func(*func_id, &mut builder.func);
-                user_func_refs.insert(name.clone(), func_ref);
-            }
-
-            // Get function parameters as Cranelift values
-            let block_params = builder.block_params(entry_block).to_vec();
-
-            // Create variables for parameters
-            let mut variables = HashMap::new();
-            for (i, param) in function.params.iter().enumerate() {
-                let param_value = block_params[i];
-                // Resolve TypeRef to underlying type
-                let resolved_param_type = Self::resolve_type_alias(&param.data_type, symbols);
-                let param_type =
-                    Self::data_type_to_cranelift_type(&resolved_param_type, pointer_type);
-
-                {
-                    let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                        StackSlotKind::ExplicitSlot,
-                        8,
-                        0,
-                    ));
-                    builder.ins().stack_store(param_value, slot, 0);
-                    variables.insert(
-                        param.name.clone(),
-                        VarInfo {
-                            slot,
-                            cranelift_type: param_type,
-                            lift_type: Some(resolved_param_type.clone()),
-                            is_param: true, // Parameters are not owned by this function
-                        },
-                    );
-                }
-            }
-
-            // Register hidden capture parameters as ordinary variables in the
-            // local scope. They live in stack slots like any other parameter
-            // so subsequent variable lookups resolve them transparently. The
-            // body code sees `max_iter` (or whatever the capture is named)
-            // exactly as if it had been declared in scope.
-            let n_regular = function.params.len();
-            for (i, (cap_name, cap_type)) in captures.iter().enumerate() {
-                let block_idx = n_regular + i;
-                let cap_value = block_params[block_idx];
-                let resolved_cap_type = Self::resolve_type_alias(cap_type, symbols);
-                let cl_type = Self::data_type_to_cranelift_type(&resolved_cap_type, pointer_type);
-                let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    8,
-                    0,
-                ));
-                builder.ins().stack_store(cap_value, slot, 0);
-                variables.insert(
-                    cap_name.clone(),
-                    VarInfo {
-                        slot,
-                        cranelift_type: cl_type,
-                        lift_type: Some(resolved_cap_type),
-                        is_param: true, // Don't release at function exit
-                    },
-                );
-            }
-
-            // Pre-allocate stack slots for every heap-typed `let` binding in the
-            // body and zero-initialize them. This ensures that when the let is
-            // re-executed (e.g. inside a while loop), compile_let hits the
-            // rebind path — load → release → store — and the first iteration's
-            // release sees NULL (a no-op for all our heap release functions),
-            // not uninitialized garbage. Without this, every iteration's
-            // previous heap value leaked, since let-in-loop emits its IR once
-            // but runs N times.
-            Self::pre_allocate_heap_let_slots(
-                &mut builder,
-                &function.body,
-                symbols,
-                &mut variables,
-                pointer_type,
-            );
-
-            // Compile function body
-            let result = Self::compile_expr_static(
-                &mut builder,
-                &function.body,
-                symbols,
-                &runtime_refs,
-                &user_func_refs,
-                &self.function_captures,
-                &mut variables,
-            )?;
-
-            // Handle return value - all functions must return a value
-            let return_value =
-                result.ok_or_else(|| format!("Function '{}' must return a value", fn_name))?;
-
-            // Release all owned heap variables before returning (skip the return variable)
-            let return_var = Self::find_return_variable(&function.body);
-            Self::emit_scope_releases(
-                &mut builder,
-                &variables,
-                &runtime_refs,
-                return_var.as_deref(),
-            )?;
-
-            builder.ins().return_(&[return_value]);
-
-            // Finalize
-            builder.finalize();
-        }
-
-        // DEBUG: Print the Cranelift IR for this function
-        if std::env::var("LIFT_DEBUG_IR").is_ok() {
-            eprintln!("=== Cranelift IR for function {} ===", fn_name);
-            eprintln!("{}", func_ctx.func.display());
-        }
-
-        // Define the function in the module
-        self.module
-            .define_function(func_id, &mut func_ctx)
-            .map_err(|e| {
-                eprintln!("Cranelift IR that failed verification:");
-                eprintln!("{}", func_ctx.func.display());
-                format!("Failed to define function {}: {}", fn_name, e)
-            })?;
-
-        // Clear context
-        self.module.clear_context(&mut func_ctx);
-
-        Ok(())
-    }
-
-    /// Declare the per-lambda thunk used by indirect calls. The thunk has
-    /// signature `(closure*, visible_params...) -> ret`, matching the
-    /// `Fn(...): R` source type one-for-one regardless of how many things
-    /// the lambda actually captured. Without thunks, each lambda's body has
-    /// hidden capture params appended, which would force every indirect-call
-    /// site to know the (otherwise opaque) capture count + types.
-    pub(super) fn declare_lambda_thunk(
-        &mut self,
-        body_name: &str,
-        lambda_expr: &Expr,
-        symbols: &SymbolTable,
-    ) -> Result<(), String> {
-        let thunk_name = format!("{}__thunk", body_name);
-        if self.function_refs.contains_key(&thunk_name) {
-            return Ok(());
-        }
-        let function = match lambda_expr {
-            Expr::Lambda { value, .. } => value,
-            _ => {
-                return Err(format!(
-                    "declare_lambda_thunk on non-Lambda: {:?}",
-                    lambda_expr
-                ))
-            }
-        };
-        let pointer_type = self.module.target_config().pointer_type();
-        let mut sig = self.module.make_signature();
-        // Hidden first param: closure pointer.
-        sig.params.push(AbiParam::new(pointer_type));
-        // Visible params (matching the Fn source type).
-        for param in &function.params {
-            let resolved = Self::resolve_type_alias(&param.data_type, symbols);
-            sig.params
-                .push(AbiParam::new(Self::data_type_to_cranelift_type(
-                    &resolved,
-                    pointer_type,
-                )));
-        }
-        let resolved_ret = Self::resolve_type_alias(&function.return_type, symbols);
-        sig.returns
-            .push(AbiParam::new(Self::data_type_to_cranelift_type(
-                &resolved_ret,
-                pointer_type,
-            )));
-        let func_id = self
-            .module
-            .declare_function(&thunk_name, cranelift_module::Linkage::Local, &sig)
-            .map_err(|e| format!("Failed to declare thunk {}: {}", thunk_name, e))?;
-        self.function_refs.insert(thunk_name.clone(), func_id);
-        self.function_sigs.insert(thunk_name, sig);
-        Ok(())
-    }
-
-    /// Compile the body of a lambda thunk. Loads each capture from the
-    /// closure record, then calls the underlying lambda body with the
-    /// visible args followed by the capture values, and returns the body's
-    /// result.
-    pub(super) fn compile_lambda_thunk(
-        &mut self,
-        body_name: &str,
-        lambda_expr: &Expr,
-        symbols: &SymbolTable,
-    ) -> Result<(), String> {
-        let thunk_name = format!("{}__thunk", body_name);
-        let function = match lambda_expr {
-            Expr::Lambda { value, .. } => value,
-            _ => {
-                return Err(format!(
-                    "compile_lambda_thunk on non-Lambda: {:?}",
-                    lambda_expr
-                ))
-            }
-        };
-        let captures: Vec<(String, DataType)> = self
-            .function_captures
-            .get(body_name)
-            .cloned()
-            .unwrap_or_default();
-
-        let body_func_id = *self
-            .function_refs
-            .get(body_name)
-            .ok_or_else(|| format!("Lambda body {} not declared", body_name))?;
-        let thunk_func_id = *self
-            .function_refs
-            .get(&thunk_name)
-            .ok_or_else(|| format!("Lambda thunk {} not declared", thunk_name))?;
-        let thunk_sig = self
-            .function_sigs
-            .get(&thunk_name)
-            .cloned()
-            .ok_or_else(|| format!("Lambda thunk {} sig missing", thunk_name))?;
-
-        let mut func_ctx = self.module.make_context();
-        func_ctx.func.signature = thunk_sig;
-
-        {
-            let mut builder = FunctionBuilder::new(&mut func_ctx.func, &mut self.builder_context);
-            let entry = builder.create_block();
-            builder.append_block_params_for_function_params(entry);
-            builder.switch_to_block(entry);
-            builder.seal_block(entry);
-
-            // Import the body function so we can call it.
-            let body_ref = self
-                .module
-                .declare_func_in_func(body_func_id, &mut builder.func);
-
-            // Import lift_closure_get_capture for capture loads.
-            let get_cap_id = *self
-                .runtime_funcs
-                .get("lift_closure_get_capture")
-                .ok_or("lift_closure_get_capture not declared")?;
-            let get_cap_ref = self
-                .module
-                .declare_func_in_func(get_cap_id, &mut builder.func);
-
-            let block_params = builder.block_params(entry).to_vec();
-            let closure_ptr = block_params[0];
-            // Visible args follow the closure pointer.
-            let n_visible = function.params.len();
-            let mut body_args: Vec<Value> = Vec::with_capacity(n_visible + captures.len());
-            for i in 0..n_visible {
-                body_args.push(block_params[1 + i]);
-            }
-            // Load each capture; bitcast i64→f64 if the capture is Flt.
-            for (i, (_cap_name, cap_type)) in captures.iter().enumerate() {
-                let idx = builder.ins().iconst(types::I64, i as i64);
-                let call = builder.ins().call(get_cap_ref, &[closure_ptr, idx]);
-                let raw = builder.inst_results(call)[0];
-                let resolved = Self::resolve_type_alias(cap_type, symbols);
-                let val = if matches!(resolved, DataType::Flt) {
-                    builder.ins().bitcast(types::F64, MemFlags::new(), raw)
-                } else {
-                    raw
-                };
-                body_args.push(val);
-            }
-
-            let call = builder.ins().call(body_ref, &body_args);
-            let body_result = builder.inst_results(call).to_vec();
-            if body_result.is_empty() {
-                builder.ins().return_(&[]);
-            } else {
-                builder.ins().return_(&body_result);
-            }
-            builder.finalize();
-        }
-
-        if std::env::var("LIFT_DEBUG_IR").is_ok() {
-            eprintln!("=== Cranelift IR for thunk {} ===", thunk_name);
-            eprintln!("{}", func_ctx.func.display());
-        }
-        self.module
-            .define_function(thunk_func_id, &mut func_ctx)
-            .map_err(|e| {
-                eprintln!("Cranelift IR that failed verification:");
-                eprintln!("{}", func_ctx.func.display());
-                format!("Failed to define thunk {}: {}", thunk_name, e)
-            })?;
-        self.module.clear_context(&mut func_ctx);
-        Ok(())
-    }
-
-    /// Indirect function call: load a function pointer from a variable
-    /// (typically a Fn-typed parameter) and emit `call_indirect` against a
-    /// signature derived from the Fn type. Args bind positionally — Fn
-    /// types don't carry parameter names.
-    fn compile_indirect_call(
-        builder: &mut FunctionBuilder,
-        fn_var_name: &str,
-        args: &[crate::syntax::KeywordArg],
-        param_types: &[DataType],
-        return_type: &DataType,
-        symbols: &SymbolTable,
-        runtime_funcs: &HashMap<String, FuncRef>,
-        user_func_refs: &HashMap<String, FuncRef>,
-
-        function_captures: &HashMap<String, Vec<(String, DataType)>>,
-        variables: &mut HashMap<String, VarInfo>,
-    ) -> Result<Option<Value>, String> {
-        if args.len() != param_types.len() {
-            return Err(format!(
-                "indirect call to {fn_var_name}: expected {} args, got {}",
-                param_types.len(),
-                args.len()
-            ));
-        }
-
-        // Load the closure pointer from the variable's stack slot. The
-        // variable's value is now a `*mut LiftClosure` (Fn-typed values
-        // are heap-allocated closure records that wrap a thunk pointer
-        // plus captured-environment values).
-        let var_info = variables
-            .get(fn_var_name)
-            .ok_or_else(|| format!("Indirect call: variable {fn_var_name} not found"))?;
-        let closure_ptr = builder
-            .ins()
-            .stack_load(var_info.cranelift_type, var_info.slot, 0);
-
-        // Load fn_ptr from the closure (via the runtime helper, which also
-        // null-guards). The thunk's signature is `(closure*, visible...) -> R`.
-        let get_fn_ref = *runtime_funcs
-            .get("lift_closure_get_fn")
-            .ok_or("lift_closure_get_fn not declared")?;
-        let call = builder.ins().call(get_fn_ref, &[closure_ptr]);
-        let fn_ptr = builder.inst_results(call)[0];
-
-        // Build the indirect-call signature: (closure*, visible_params...) -> ret.
-        // Reuse the calling convention of the enclosing function — same conv
-        // is used for every JIT-emitted lambda body and thunk in this module.
-        let pointer_type = builder.func.dfg.value_type(closure_ptr);
-        let call_conv = builder.func.signature.call_conv;
-        let mut sig = cranelift::prelude::Signature::new(call_conv);
-        sig.params.push(AbiParam::new(pointer_type));
-        for pt in param_types {
-            let resolved = Self::resolve_type_alias(pt, symbols);
-            sig.params
-                .push(AbiParam::new(Self::data_type_to_cranelift_type(
-                    &resolved,
-                    pointer_type,
-                )));
-        }
-        let resolved_ret = Self::resolve_type_alias(return_type, symbols);
-        if !matches!(resolved_ret, DataType::Unit) {
-            sig.returns
-                .push(AbiParam::new(Self::data_type_to_cranelift_type(
-                    &resolved_ret,
-                    pointer_type,
-                )));
-        }
-        let sig_ref = builder.import_signature(sig);
-
-        // Compile each argument in declaration order.
-        let mut arg_values: Vec<Value> = Vec::with_capacity(1 + args.len());
-        arg_values.push(closure_ptr);
-        for arg in args {
-            let v = Self::compile_expr_static(
-                builder,
-                &arg.value,
-                symbols,
-                runtime_funcs,
-                user_func_refs,
-                function_captures,
-                variables,
-            )?
-            .ok_or_else(|| {
-                format!("indirect call to {fn_var_name}: argument is Unit (no value)")
-            })?;
-            arg_values.push(v);
-        }
-
-        let call = builder.ins().call_indirect(sig_ref, fn_ptr, &arg_values);
-
-        // Release owned-temp heap args after the indirect call (caller-owned-
-        // temp convention). arg_values[0] is the closure pointer (borrowed),
-        // visible args are at +1.
-        for (i, arg) in args.iter().enumerate() {
-            if Self::is_owned_temporary(&arg.value) {
-                let pt = &param_types[i];
-                let resolved = Self::resolve_type_alias(pt, symbols);
-                if crate::compile_types::is_heap_type(&resolved) {
-                    Self::emit_release(builder, arg_values[i + 1], &resolved, runtime_funcs)?;
-                }
-            }
-        }
-
-        let results = builder.inst_results(call);
-        if results.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(results[0]))
-        }
-    }
-
-    pub(super) fn compile_function_call(
-        builder: &mut FunctionBuilder,
-        fn_name: &str,
-        args: &[crate::syntax::KeywordArg],
-        index: &(usize, usize),
-        symbols: &SymbolTable,
-        runtime_funcs: &HashMap<String, FuncRef>,
-        user_func_refs: &HashMap<String, FuncRef>,
-
-        function_captures: &HashMap<String, Vec<(String, DataType)>>,
-        variables: &mut HashMap<String, VarInfo>,
-    ) -> Result<Option<Value>, String> {
-        // Check if this is UFCS (Uniform Function Call Syntax)
-        // UFCS calls have first argument named "self"
-        if let Some(first_arg) = args.first() {
-            if first_arg.name == "self" {
-                // This is UFCS - convert to method call
-                let remaining_args = &args[1..];
-                return Self::compile_method_call(
-                    builder,
-                    &first_arg.value,
-                    fn_name,
-                    remaining_args,
-                    symbols,
-                    runtime_funcs,
-                    user_func_refs,
-                    function_captures,
-                    variables,
-                );
-            }
-        }
-
-        // Indirect call: the symbol is a *variable* of `Fn(...): T` type
-        // (typically a parameter holding a lambda's function pointer). We
-        // load the pointer, build a Cranelift signature from the Fn type,
-        // and emit `call_indirect`. Args are bound positionally — Fn types
-        // carry no parameter names. (Declared functions also carry an `Fn`
-        // type in the symbol table; those are direct calls, below.)
-        if let (
-            false,
-            Some(DataType::Fn {
-                params: fn_params,
-                return_type,
-            }),
-        ) = (
-            symbols.is_function(index),
-            symbols.get_symbol_type(index),
-        ) {
-            return Self::compile_indirect_call(
-                builder,
-                fn_name,
-                args,
-                &fn_params,
-                &return_type,
-                symbols,
-                runtime_funcs,
-                user_func_refs,
-                function_captures,
-                variables,
-            );
-        }
-
-        // Regular function call - look up the function reference
-        let func_ref = user_func_refs
-            .get(fn_name)
-            .ok_or_else(|| format!("Undefined function: {}", fn_name))?;
-
-        // Get function from symbol table to determine parameter order
-        let func_expr = symbols
-            .get_symbol_value(index)
-            .ok_or_else(|| format!("Function {} not in symbol table", fn_name))?;
-
-        // Extract the Function from DefineFunction -> Lambda or directly from Lambda
-        let function = match func_expr {
-            Expr::DefineFunction { value, .. } => match value.as_ref() {
-                Expr::Lambda { value: f, .. } => f,
-                _ => {
-                    return Err(format!(
-                        "{} DefineFunction does not contain Lambda",
-                        fn_name
-                    ))
-                }
-            },
-            Expr::Lambda { value: f, .. } => f,
-            _ => {
-                return Err(format!(
-                    "{} is not a function (got: {:?})",
-                    fn_name, func_expr
-                ))
-            }
-        };
-
-        // Get parameter names in order
-        let param_names = function
-            .params
-            .iter()
-            .map(|p| p.name.clone())
-            .collect::<Vec<_>>();
-
-        // Evaluate arguments in parameter order
-        let mut arg_values = Vec::new();
-        for param_name in &param_names {
-            let arg = args
-                .iter()
-                .find(|a| &a.name == param_name)
-                .ok_or_else(|| format!("Missing argument: {}", param_name))?;
-
-            let val = Self::compile_expr_static(
-                builder,
-                &arg.value,
-                symbols,
-                runtime_funcs,
-                user_func_refs,
-                function_captures,
-                variables,
-            )?
-            .ok_or_else(|| format!("Function argument '{}' cannot be Unit", param_name))?;
-
-            arg_values.push(val);
-        }
-
-        // Append captured-variable values as hidden args after the regular
-        // ones. The callee's signature has these tacked on at the end (see
-        // compile_user_function); each capture is looked up in the current
-        // scope's `variables` map, which is the caller's scope. If a capture
-        // isn't visible here, that means a transitive capture wasn't
-        // propagated correctly upstream — error out loudly rather than emit
-        // a silently-broken call.
-        if let Some(caps) = function_captures.get(fn_name) {
-            for (cap_name, _cap_type) in caps {
-                let var_info = variables.get(cap_name).ok_or_else(|| {
-                    format!(
-                        "Capture '{}' for call to '{}' not visible in caller scope",
-                        cap_name, fn_name
-                    )
+                let position = args.iter().position(|a| a.name == name).ok_or_else(|| {
+                    CompileError::codegen(&format!("missing argument '{name}'"), span)
                 })?;
-                let v = builder
-                    .ins()
-                    .stack_load(var_info.cranelift_type, var_info.slot, 0);
-                arg_values.push(v);
-            }
-        }
-
-        // Call the function
-        let inst = builder.ins().call(*func_ref, &arg_values);
-
-        // Release owned-temp heap args after the call. Convention: callee
-        // borrows args; caller must release any owned temporaries it produced.
-        // Variable args are owned by the caller's scope and stay alive there.
-        for (i, param_name) in param_names.iter().enumerate() {
-            let arg = args.iter().find(|a| &a.name == param_name).unwrap();
-            if Self::is_owned_temporary(&arg.value) {
-                if let Some(arg_type) =
-                    crate::semantic::determine_type_with_symbols(&arg.value, symbols, 0)
-                {
-                    let resolved = Self::resolve_type_alias(&arg_type, symbols);
-                    if crate::compile_types::is_heap_type(&resolved) {
-                        Self::emit_release(builder, arg_values[i], &resolved, runtime_funcs)?;
-                    }
-                }
-            }
-        }
-
-        // Get return value (if any)
-        let results = builder.inst_results(inst);
-        if results.is_empty() {
-            Ok(None) // Unit return
-        } else {
-            Ok(Some(results[0]))
-        }
+                evaluated[position].take().ok_or_else(|| {
+                    CompileError::codegen(&format!("argument '{name}' bound twice"), span)
+                })
+            })
+            .collect()
     }
 
+    /// `f(a: x, b: y)` — a call to a declared function or method (UFCS when
+    /// an argument is named `self`), or a positional call through an
+    /// `Fn`-typed variable.
+    pub(super) fn compile_call(
+        &mut self,
+        fn_name: &str,
+        index: (usize, usize),
+        args: &[KeywordArg],
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        if !self.symbols.is_function(&index) {
+            return self.compile_indirect_call(fn_name, index, args, span);
+        }
+        let callee = self.callee(index, fn_name, span)?;
+        let mut evaluated = self.compile_args(args)?;
+        if let Some(builtin) = &callee.builtin {
+            let position = args.iter().position(|a| a.name == "self").ok_or_else(|| {
+                CompileError::codegen(
+                    &format!("built-in '{fn_name}' called without a receiver"),
+                    span,
+                )
+            })?;
+            let receiver = evaluated[position].take().expect("receiver evaluated once");
+            let names = callee.params.iter().skip(1).map(|p| p.name.as_str());
+            let bound = self.bind_by_name(names, args, evaluated, None, span)?;
+            return self.compile_builtin(builtin, receiver, bound, span);
+        }
+        let env = self.function_env(index, fn_name, span)?;
+        let names = callee.params.iter().map(|p| p.name.as_str());
+        let bound = self.bind_by_name(names, args, evaluated, None, span)?;
+        self.call_user_function(env, bound, span)
+    }
+
+    /// `receiver.m(a: x)` — a built-in or user method; the receiver binds
+    /// to `self`.
     pub(super) fn compile_method_call(
-        builder: &mut FunctionBuilder,
+        &mut self,
         receiver: &Expr,
         method_name: &str,
-        args: &[crate::syntax::KeywordArg],
-        symbols: &SymbolTable,
-        runtime_funcs: &HashMap<String, FuncRef>,
-        user_func_refs: &HashMap<String, FuncRef>,
+        fn_index: (usize, usize),
+        args: &[KeywordArg],
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        let callee = self.callee(fn_index, method_name, span)?;
+        let receiver = self.compile_value(receiver, "the method receiver")?;
+        let evaluated = self.compile_args(args)?;
+        if let Some(builtin) = &callee.builtin {
+            let names = callee.params.iter().skip(1).map(|p| p.name.as_str());
+            let bound = self.bind_by_name(names, args, evaluated, None, span)?;
+            return self.compile_builtin(builtin, receiver, bound, span);
+        }
+        let env = self.function_env(fn_index, method_name, span)?;
+        let names = callee.params.iter().map(|p| p.name.as_str());
+        let bound = self.bind_by_name(names, args, evaluated, Some(receiver), span)?;
+        self.call_user_function(env, bound, span)
+    }
 
-        function_captures: &HashMap<String, Vec<(String, DataType)>>,
-        variables: &mut HashMap<String, VarInfo>,
-    ) -> Result<Option<Value>, String> {
-        use crate::compile_types::is_heap_type;
-        use crate::semantic::determine_type_with_symbols;
-        use crate::syntax::{BuiltinMethod, DataType};
+    /// Call the body of user function `env` with `bound` (in parameter
+    /// order), passing its captures from the current scope. Owned arguments
+    /// are released after the call; the result is owned.
+    fn call_user_function(
+        &mut self,
+        env: usize,
+        bound: Vec<Operand>,
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        let info = self.fn_info(env, span)?;
+        let mut args: Vec<Value> = Vec::with_capacity(bound.len() + info.captures.len());
+        for operand in &bound {
+            args.push(self.value_of(operand, span, "argument")?);
+        }
+        for c in &info.captures {
+            let captured = self.load_capture(c, &info.display_name, span)?;
+            args.push(captured);
+        }
+        let func_ref = self.user_ref(env, span)?;
+        let call = self.builder.ins().call(func_ref, &args);
+        let result = self.builder.inst_results(call).first().copied();
+        for operand in &bound {
+            self.release_owned(operand)?;
+        }
+        Ok(match result {
+            Some(v) => Operand::owned(v, info.ret.clone()),
+            None => Operand::unit(),
+        })
+    }
 
-        // Determine receiver type
-        let receiver_type_raw = determine_type_with_symbols(receiver, symbols, 0)
-            .ok_or("Cannot determine receiver type for method call")?;
+    /// The current value of capture `c` of function `owner`, which must be
+    /// in scope here (a local, a parameter, or a capture of this function).
+    fn load_capture(
+        &mut self,
+        c: &Capture,
+        owner: &str,
+        span: Span,
+    ) -> Result<Value, CompileError> {
+        let name = self
+            .symbols
+            .symbol_name(&c.index)
+            .unwrap_or("?")
+            .to_string();
+        let captured = self.load_var(c.index, &name, span).map_err(|_| {
+            CompileError::codegen(
+                &format!("capture '{name}' of '{owner}' is not visible here"),
+                span,
+            )
+        })?;
+        self.value_of(&captured, span, "capture")
+    }
 
-        // Resolve TypeRef to underlying type
-        let receiver_type = Self::resolve_type_alias(&receiver_type_raw, symbols);
-
-        // Get type name for method lookup
-        let type_name = match &receiver_type {
-            DataType::Str => "Str",
-            DataType::List { .. } => "List",
-            DataType::Map { .. } => "Map",
-            DataType::Int => "Int",
-            DataType::Flt => "Flt",
-            DataType::Bool => "Bool",
-            DataType::Range => "Range",
-            DataType::TypeRef(name) => name.as_str(),
-            DataType::Struct(def) => def.name.as_str(),
-            _ => return Err(format!("No methods for type: {:?}", receiver_type)),
+    /// A positional call through the closure held by variable `index`.
+    fn compile_indirect_call(
+        &mut self,
+        fn_name: &str,
+        index: (usize, usize),
+        args: &[KeywordArg],
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        let closure = self.load_var(index, fn_name, span)?;
+        let DataType::Fn {
+            params,
+            return_type,
+        } = closure.ty.clone()
+        else {
+            return self.fail(
+                span,
+                format!("'{fn_name}' is not a function; it has type {}", closure.ty),
+            );
         };
-
-        // Check if this is a built-in method
-        let builtin_opt = BuiltinMethod::from_name(type_name, method_name);
-
-        // Compile receiver
-        let receiver_val = Self::compile_expr_static(
-            builder,
-            receiver,
-            symbols,
-            runtime_funcs,
-            user_func_refs,
-            function_captures,
-            variables,
-        )?
-        .ok_or("Method receiver cannot be Unit")?;
-
-        // Compile arguments and build argument list (receiver is first arg)
-        let mut arg_vals = vec![receiver_val];
-        for arg in args {
-            let val = Self::compile_expr_static(
-                builder,
-                &arg.value,
-                symbols,
-                runtime_funcs,
-                user_func_refs,
-                function_captures,
-                variables,
-            )?
-            .ok_or_else(|| format!("Method arg '{}' cannot be Unit", arg.name))?;
-            arg_vals.push(val);
+        if args.len() != params.len() {
+            return self.fail(
+                span,
+                format!(
+                    "'{fn_name}' takes {} arguments, got {}",
+                    params.len(),
+                    args.len()
+                ),
+            );
         }
-
-        // Handle built-in vs user-defined methods
-        if let Some(builtin) = builtin_opt {
-            // Built-in method - map to runtime function
-            let runtime_func_name = match builtin {
-                BuiltinMethod::StrUpper => "lift_str_upper",
-                BuiltinMethod::StrLower => "lift_str_lower",
-                BuiltinMethod::StrSubstring => "lift_str_substring",
-                BuiltinMethod::StrContains => "lift_str_contains",
-                BuiltinMethod::StrTrim => "lift_str_trim",
-                BuiltinMethod::StrSplit => "lift_str_split",
-                BuiltinMethod::StrReplace => "lift_str_replace",
-                BuiltinMethod::StrStartsWith => "lift_str_starts_with",
-                BuiltinMethod::StrEndsWith => "lift_str_ends_with",
-                BuiltinMethod::StrIsEmpty => "lift_str_is_empty",
-
-                BuiltinMethod::ListFirst => "lift_list_first",
-                BuiltinMethod::ListLast => "lift_list_last",
-                BuiltinMethod::ListContains => "lift_list_contains",
-                BuiltinMethod::ListSlice => "lift_list_slice",
-                BuiltinMethod::ListReverse => "lift_list_reverse",
-                BuiltinMethod::ListJoin => "lift_list_join",
-                BuiltinMethod::ListIsEmpty => "lift_list_is_empty",
-
-                BuiltinMethod::MapKeys => "lift_map_keys",
-                BuiltinMethod::MapValues => "lift_map_values",
-                BuiltinMethod::MapContainsKey => "lift_map_contains_key",
-                BuiltinMethod::MapIsEmpty => "lift_map_is_empty",
-            };
-
-            // Call runtime function
-            let func_ref = runtime_funcs
-                .get(runtime_func_name)
-                .ok_or_else(|| format!("Runtime function not found: {}", runtime_func_name))?;
-
-            let inst = builder.ins().call(*func_ref, &arg_vals);
-
-            // Handle return value (some methods return i8 booleans that need extending to i64)
-            let results = builder.inst_results(inst);
-            let method_result = if results.is_empty() {
-                None
-            } else {
-                let result = results[0];
-                // Convert i8 bool to i64 if needed
-                let needs_extension = matches!(
-                    builtin,
-                    BuiltinMethod::StrContains
-                        | BuiltinMethod::StrStartsWith
-                        | BuiltinMethod::StrEndsWith
-                        | BuiltinMethod::StrIsEmpty
-                        | BuiltinMethod::ListContains
-                        | BuiltinMethod::ListIsEmpty
-                        | BuiltinMethod::MapContainsKey
-                        | BuiltinMethod::MapIsEmpty
-                );
-
-                if needs_extension {
-                    Some(builder.ins().uextend(types::I64, result))
-                } else {
-                    Some(result)
-                }
-            };
-
-            // Release temporary receiver for built-in methods (they borrow, don't own)
-            if is_heap_type(&receiver_type) && Self::is_owned_temporary(receiver) {
-                Self::emit_release(builder, receiver_val, &receiver_type, runtime_funcs)?;
-            }
-
-            // Release temporary heap args for built-in methods
-            for (i, arg) in args.iter().enumerate() {
-                if Self::is_owned_temporary(&arg.value) {
-                    if let Some(arg_type) = determine_type_with_symbols(&arg.value, symbols, 0) {
-                        let resolved = Self::resolve_type_alias(&arg_type, symbols);
-                        if is_heap_type(&resolved) {
-                            Self::emit_release(
-                                builder,
-                                arg_vals[i + 1], // +1 because arg_vals[0] is receiver
-                                &resolved,
-                                runtime_funcs,
-                            )?;
-                        }
-                    }
-                }
-            }
-
-            Ok(method_result)
-        } else {
-            // User-defined method - look it up and call as function
-            // Try the original type name first (for methods defined on type aliases)
-            let original_type_name = match &receiver_type_raw {
-                DataType::TypeRef(name) => Some(name.as_str()),
-                _ => None,
-            };
-
-            // Build candidate method names: try original type first, then resolved type
-            let resolved_method_name = format!("{}.{}", type_name, method_name);
-            let func_ref = if let Some(orig_name) = original_type_name {
-                let original_method_name = format!("{}.{}", orig_name, method_name);
-                // Try original first
-                user_func_refs
-                    .get(&original_method_name)
-                    // Fall back to resolved type
-                    .or_else(|| user_func_refs.get(&resolved_method_name))
-                    .ok_or_else(|| {
-                        format!(
-                            "Undefined method: {} (also tried {})",
-                            original_method_name, resolved_method_name
-                        )
-                    })?
-            } else {
-                // No type alias, just use resolved type name
-                user_func_refs
-                    .get(&resolved_method_name)
-                    .ok_or_else(|| format!("Undefined method: {}", resolved_method_name))?
-            };
-
-            let inst = builder.ins().call(*func_ref, &arg_vals);
-
-            // Release owned-temp receiver and heap args (caller-owned-temp
-            // convention; user methods borrow their inputs).
-            if is_heap_type(&receiver_type) && Self::is_owned_temporary(receiver) {
-                Self::emit_release(builder, receiver_val, &receiver_type, runtime_funcs)?;
-            }
-            for (i, arg) in args.iter().enumerate() {
-                if Self::is_owned_temporary(&arg.value) {
-                    if let Some(arg_type) = determine_type_with_symbols(&arg.value, symbols, 0) {
-                        let resolved = Self::resolve_type_alias(&arg_type, symbols);
-                        if is_heap_type(&resolved) {
-                            Self::emit_release(builder, arg_vals[i + 1], &resolved, runtime_funcs)?;
-                        }
-                    }
-                }
-            }
-
-            let results = builder.inst_results(inst);
-            if results.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(results[0]))
-            }
+        let closure_ptr = self.value_of(&closure, span, "callee")?;
+        let evaluated: Vec<Operand> = self.compile_args(args)?.into_iter().flatten().collect();
+        let mut call_args = vec![closure_ptr];
+        for operand in &evaluated {
+            call_args.push(self.value_of(operand, span, "argument")?);
         }
+        let fn_ptr = self.call_rt_value(Rt::ClosureGetFn, &[closure_ptr], span)?;
+        let sig = fn_value_signature(&*self.module, &params, &return_type, span)?;
+        let sig_ref = self.builder.import_signature(sig);
+        let call = self
+            .builder
+            .ins()
+            .call_indirect(sig_ref, fn_ptr, &call_args);
+        let result = self.builder.inst_results(call).first().copied();
+        for operand in &evaluated {
+            self.release_owned(operand)?;
+        }
+        Ok(match result {
+            Some(v) => Operand::owned(v, *return_type),
+            None => Operand::unit(),
+        })
+    }
+
+    /// A closure record over the function with environment `env`: its
+    /// thunk plus the current values of its captures (the record retains
+    /// heap captures). Owned.
+    pub(super) fn materialize_closure(
+        &mut self,
+        env: usize,
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        let info = self.fn_info(env, span)?;
+        let thunk_ref = self.thunk_ref(env, span)?;
+        let thunk_addr = self.builder.ins().func_addr(self.ptr, thunk_ref);
+        let n = self
+            .builder
+            .ins()
+            .iconst(types::I64, info.captures.len() as i64);
+        let closure = self.call_rt_value(Rt::ClosureNew, &[thunk_addr, n], span)?;
+        for (i, c) in info.captures.iter().enumerate() {
+            let raw = self.load_capture(c, &info.display_name, span)?;
+            let value = self.pack_runtime_value(raw, &c.ty);
+            let tag = self.type_tag(&c.ty, span)?;
+            let i = self.builder.ins().iconst(types::I64, i as i64);
+            let tag = self.builder.ins().iconst(types::I8, i64::from(tag));
+            self.call_rt(Rt::ClosureSetCapture, &[closure, i, value, tag]);
+        }
+        Ok(Operand::owned(closure, info.fn_type()))
     }
 }
