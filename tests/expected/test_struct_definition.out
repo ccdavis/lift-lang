@@ -1,4 +1,4 @@
-Person { age: 30, name: 'Alice' } 
-Point { x: 0, y: 0 } 
-Product { available: true, name: 'Widget', price: 19.99 } 
+Person { age: 30, name: 'Alice' }
+Point { x: 0, y: 0 }
+Product { available: true, name: 'Widget', price: 19.99 }
 42

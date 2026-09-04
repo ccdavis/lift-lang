@@ -1,12 +1,12 @@
-5 
-7 
-true 
-Point { x: 5, y: 7 } 
-100 
-true 
--1 
-Point { x: 100, y: -1 } 
-101 
-101 
-101 
+5
+7
+true
+Point { x: 5, y: 7 }
+100
+true
+-1
+Point { x: 100, y: -1 }
+101
+101
+101
 Unit

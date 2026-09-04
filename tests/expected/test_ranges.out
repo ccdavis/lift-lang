@@ -1,13 +1,13 @@
-'Range 1:' 1..10 
-'Range 2:' 0..100 
-'Range 3:' -5..5 
-'Range 4:' 10..20 
-'Range 5:' 3..7 
-'Range 6:' -10..-1 
-'Typed:' 1..10 
-'Reassigned:' 5..6 
-'Alias:' 2..4 
-'Copy:' 1..10 
-'List:' [1..2,3..4] 
-'Element:' 3..4 
+'Range 1:' 1..10
+'Range 2:' 0..100
+'Range 3:' -5..5
+'Range 4:' 10..20
+'Range 5:' 3..7
+'Range 6:' -10..-1
+'Typed:' 1..10
+'Reassigned:' 5..6
+'Alias:' 2..4
+'Copy:' 1..10
+'List:' [1..2,3..4]
+'Element:' 3..4
 Unit
