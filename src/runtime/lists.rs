@@ -4,9 +4,7 @@
 use std::os::raw::c_char;
 
 use super::strings::{alloc_rc_string, lift_str_eq};
-use super::{
-    is_heap_type_tag, release_heap_value, retain_heap_value, TYPE_FLT, TYPE_STR,
-};
+use super::{is_heap_type_tag, release_heap_value, retain_heap_value, TYPE_FLT, TYPE_STR};
 
 /// Runtime representation of a list.
 #[repr(C)]

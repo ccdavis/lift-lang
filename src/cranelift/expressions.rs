@@ -115,7 +115,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             )?
@@ -126,7 +125,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             )?
@@ -200,7 +198,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             )?
@@ -211,7 +208,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             )?
@@ -279,7 +275,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             )?
@@ -290,7 +285,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             )?
@@ -334,7 +328,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             )?
@@ -345,7 +338,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             )?
@@ -367,7 +359,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
-
             function_captures,
             variables,
         )?
@@ -378,7 +369,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
-
             function_captures,
             variables,
         )?
@@ -462,7 +452,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
-
             function_captures,
             variables,
         )?
@@ -509,7 +498,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             )?;
@@ -551,7 +539,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
-
             function_captures,
             variables,
         )?
@@ -600,7 +587,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
-
             function_captures,
             variables,
         )?;
@@ -635,7 +621,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
-
             function_captures,
             variables,
         )?;
@@ -664,9 +649,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
 
         if produces_value {
             let load_type = result_type.unwrap_or(types::I64);
-            let result = builder
-                .ins()
-                .stack_load(load_type, result_slot.unwrap(), 0);
+            let result = builder.ins().stack_load(load_type, result_slot.unwrap(), 0);
             // Variables introduced in either branch were owned by that branch
             // and have already been released (or returned). Drop their entries
             // from the map so the outer scope's release pass doesn't touch
@@ -744,7 +727,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
-
             function_captures,
             variables,
         )?
@@ -760,7 +742,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
-
             function_captures,
             variables,
         )?;
@@ -810,7 +791,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             )?

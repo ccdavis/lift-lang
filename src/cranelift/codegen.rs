@@ -101,10 +101,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         }
         for (name, lam, _env) in &anon {
             if let Expr::Lambda { value: func, .. } = lam {
-                all_captures.insert(
-                    name.clone(),
-                    Self::find_direct_captured_variables(func),
-                );
+                all_captures.insert(name.clone(), Self::find_direct_captured_variables(func));
             }
         }
         // Pass 2: iterate to fixed point for transitive captures.
@@ -165,8 +162,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 let typed: Vec<(String, DataType)> = caps
                     .into_iter()
                     .filter_map(|var_name| {
-                        let idx =
-                            symbols.find_index_reachable_from(&var_name, lookup_scope)?;
+                        let idx = symbols.find_index_reachable_from(&var_name, lookup_scope)?;
                         let ty = symbols.get_symbol_type(&idx)?;
                         Some((var_name, ty))
                     })
@@ -306,13 +302,17 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
     ) -> Result<Option<Value>, String> {
         match expr {
             // Literals
-            Expr::Literal { value: lit, .. } => Self::compile_literal_with_runtime(builder, lit, runtime_funcs),
+            Expr::Literal { value: lit, .. } => {
+                Self::compile_literal_with_runtime(builder, lit, runtime_funcs)
+            }
             Expr::RuntimeData(lit) => {
                 Self::compile_literal_with_runtime(builder, lit, runtime_funcs)
             }
 
             // Binary operations
-            Expr::BinaryExpr { left, op, right, .. } => Self::compile_binary_expr(
+            Expr::BinaryExpr {
+                left, op, right, ..
+            } => Self::compile_binary_expr(
                 builder,
                 left,
                 op,
@@ -320,20 +320,20 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
 
             // Unary operations
-            Expr::UnaryExpr { op, expr: inner, .. } => Self::compile_unary_expr(
+            Expr::UnaryExpr {
+                op, expr: inner, ..
+            } => Self::compile_unary_expr(
                 builder,
                 op,
                 inner,
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
@@ -346,7 +346,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                     symbols,
                     runtime_funcs,
                     user_func_refs,
-
                     function_captures,
                     variables,
                 )?;
@@ -360,7 +359,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
@@ -370,7 +368,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
@@ -389,7 +386,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
@@ -401,7 +397,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
@@ -420,7 +415,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
@@ -434,20 +428,20 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
 
             // Collections
-            Expr::ListLiteral { data_type, data, .. } => Self::compile_list_literal(
+            Expr::ListLiteral {
+                data_type, data, ..
+            } => Self::compile_list_literal(
                 builder,
                 data_type,
                 data,
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
@@ -465,7 +459,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
@@ -477,7 +470,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
@@ -489,7 +481,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
@@ -507,35 +498,38 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
 
             // Range
-            Expr::Range { start, end, .. } => Self::compile_range(builder, start, end, runtime_funcs),
+            Expr::Range { start, end, .. } => {
+                Self::compile_range(builder, start, end, runtime_funcs)
+            }
 
             // Structs
-            Expr::StructLiteral { type_name, fields, .. } => Self::compile_struct_literal(
+            Expr::StructLiteral {
+                type_name, fields, ..
+            } => Self::compile_struct_literal(
                 builder,
                 type_name,
                 fields,
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
 
-            Expr::FieldAccess { expr, field_name, .. } => Self::compile_field_access(
+            Expr::FieldAccess {
+                expr, field_name, ..
+            } => Self::compile_field_access(
                 builder,
                 expr,
                 field_name,
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
@@ -553,7 +547,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
@@ -575,7 +568,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             ),
@@ -598,7 +590,10 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 let body_name = format!("__lambda_env{}", environment);
                 let thunk_name = format!("{}__thunk", body_name);
                 let thunk_ref = user_func_refs.get(&thunk_name).ok_or_else(|| {
-                    format!("Anonymous lambda thunk not registered (expected name {})", thunk_name)
+                    format!(
+                        "Anonymous lambda thunk not registered (expected name {})",
+                        thunk_name
+                    )
                 })?;
                 let thunk_addr = builder.ins().func_addr(types::I64, *thunk_ref);
 
@@ -628,17 +623,14 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                             cap_name, body_name
                         )
                     })?;
-                    let raw =
-                        builder
-                            .ins()
-                            .stack_load(var_info.cranelift_type, var_info.slot, 0);
+                    let raw = builder
+                        .ins()
+                        .stack_load(var_info.cranelift_type, var_info.slot, 0);
                     // The set_capture runtime takes captures as i64; bitcast
                     // f64 floats to fit.
                     let resolved = Self::resolve_type_alias(cap_type, symbols);
                     let val = if matches!(resolved, DataType::Flt) {
-                        builder
-                            .ins()
-                            .bitcast(types::I64, MemFlags::new(), raw)
+                        builder.ins().bitcast(types::I64, MemFlags::new(), raw)
                     } else {
                         raw
                     };

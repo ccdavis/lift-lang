@@ -35,12 +35,7 @@ pub unsafe extern "C" fn lift_closure_new(fn_ptr: i64, n_captures: i64) -> *mut 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn lift_closure_set_capture(
-    c: *mut LiftClosure,
-    i: i64,
-    val: i64,
-    tag: i8,
-) {
+pub unsafe extern "C" fn lift_closure_set_capture(c: *mut LiftClosure, i: i64, val: i64, tag: i8) {
     if c.is_null() {
         return;
     }

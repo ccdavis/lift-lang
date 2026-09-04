@@ -150,12 +150,7 @@ pub unsafe extern "C" fn lift_struct_release(s: *mut LiftStruct) {
 /// Recursively compare two type-tagged values for equality. Public to the
 /// crate (not extern) so it can call back into this module's lift_struct_eq
 /// without going through the FFI boundary.
-unsafe fn compare_values_for_equality(
-    val1: i64,
-    type_tag1: i8,
-    val2: i64,
-    type_tag2: i8,
-) -> bool {
+unsafe fn compare_values_for_equality(val1: i64, type_tag1: i8, val2: i64, type_tag2: i8) -> bool {
     // Different types are not equal
     if type_tag1 != type_tag2 {
         return false;

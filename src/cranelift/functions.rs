@@ -106,7 +106,9 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
     /// Lambda/DefineFunction (those are separate scopes).
     fn collect_local_declarations(expr: &Expr, locals: &mut HashSet<String>) {
         match expr {
-            Expr::Let { var_name, value, .. } => {
+            Expr::Let {
+                var_name, value, ..
+            } => {
                 locals.insert(var_name.clone());
                 Self::collect_local_declarations(value, locals);
             }
@@ -795,7 +797,12 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         }
         let function = match lambda_expr {
             Expr::Lambda { value, .. } => value,
-            _ => return Err(format!("declare_lambda_thunk on non-Lambda: {:?}", lambda_expr)),
+            _ => {
+                return Err(format!(
+                    "declare_lambda_thunk on non-Lambda: {:?}",
+                    lambda_expr
+                ))
+            }
         };
         let pointer_type = self.module.target_config().pointer_type();
         let mut sig = self.module.make_signature();
@@ -811,10 +818,11 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 )));
         }
         let resolved_ret = Self::resolve_type_alias(&function.return_type, symbols);
-        sig.returns.push(AbiParam::new(Self::data_type_to_cranelift_type(
-            &resolved_ret,
-            pointer_type,
-        )));
+        sig.returns
+            .push(AbiParam::new(Self::data_type_to_cranelift_type(
+                &resolved_ret,
+                pointer_type,
+            )));
         let func_id = self
             .module
             .declare_function(&thunk_name, cranelift_module::Linkage::Local, &sig)
@@ -837,7 +845,12 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         let thunk_name = format!("{}__thunk", body_name);
         let function = match lambda_expr {
             Expr::Lambda { value, .. } => value,
-            _ => return Err(format!("compile_lambda_thunk on non-Lambda: {:?}", lambda_expr)),
+            _ => {
+                return Err(format!(
+                    "compile_lambda_thunk on non-Lambda: {:?}",
+                    lambda_expr
+                ))
+            }
         };
         let captures: Vec<(String, DataType)> = self
             .function_captures
@@ -962,10 +975,9 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         let var_info = variables
             .get(fn_var_name)
             .ok_or_else(|| format!("Indirect call: variable {fn_var_name} not found"))?;
-        let closure_ptr =
-            builder
-                .ins()
-                .stack_load(var_info.cranelift_type, var_info.slot, 0);
+        let closure_ptr = builder
+            .ins()
+            .stack_load(var_info.cranelift_type, var_info.slot, 0);
 
         // Load fn_ptr from the closure (via the runtime helper, which also
         // null-guards). The thunk's signature is `(closure*, visible...) -> R`.
@@ -984,17 +996,19 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         sig.params.push(AbiParam::new(pointer_type));
         for pt in param_types {
             let resolved = Self::resolve_type_alias(pt, symbols);
-            sig.params.push(AbiParam::new(Self::data_type_to_cranelift_type(
-                &resolved,
-                pointer_type,
-            )));
+            sig.params
+                .push(AbiParam::new(Self::data_type_to_cranelift_type(
+                    &resolved,
+                    pointer_type,
+                )));
         }
         let resolved_ret = Self::resolve_type_alias(return_type, symbols);
         if !matches!(resolved_ret, DataType::Unit) {
-            sig.returns.push(AbiParam::new(Self::data_type_to_cranelift_type(
-                &resolved_ret,
-                pointer_type,
-            )));
+            sig.returns
+                .push(AbiParam::new(Self::data_type_to_cranelift_type(
+                    &resolved_ret,
+                    pointer_type,
+                )));
         }
         let sig_ref = builder.import_signature(sig);
 
@@ -1066,7 +1080,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                     symbols,
                     runtime_funcs,
                     user_func_refs,
-
                     function_captures,
                     variables,
                 );
@@ -1092,7 +1105,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             );
@@ -1149,7 +1161,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             )?
@@ -1256,7 +1267,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
-
             function_captures,
             variables,
         )?
@@ -1271,7 +1281,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             )?
@@ -1406,12 +1415,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                     if let Some(arg_type) = determine_type_with_symbols(&arg.value, symbols, 0) {
                         let resolved = Self::resolve_type_alias(&arg_type, symbols);
                         if is_heap_type(&resolved) {
-                            Self::emit_release(
-                                builder,
-                                arg_vals[i + 1],
-                                &resolved,
-                                runtime_funcs,
-                            )?;
+                            Self::emit_release(builder, arg_vals[i + 1], &resolved, runtime_funcs)?;
                         }
                     }
                 }

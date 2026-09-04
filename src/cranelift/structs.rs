@@ -92,7 +92,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 symbols,
                 runtime_funcs,
                 user_func_refs,
-
                 function_captures,
                 variables,
             )?
@@ -165,7 +164,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
-
             function_captures,
             variables,
         )?
@@ -275,7 +273,6 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             symbols,
             runtime_funcs,
             user_func_refs,
-
             function_captures,
             variables,
         )?
