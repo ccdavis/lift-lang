@@ -1,46 +1,100 @@
 //! The bridge between the Lift compiler front-end and the language server.
 //!
 //! `analyze` runs the exact pipeline the CLI uses — `grammar::ProgramParser`
-//! then `Expr::prepare` (symbol resolution + type checking) — and turns parse
-//! errors and `CompileError`s into LSP diagnostics. `analyze_symbols` re-runs
-//! the front-end purely to recover the symbol table for completion.
+//! then `Expr::prepare` (symbol resolution + type checking) — and turns every
+//! error into an LSP diagnostic. Alongside the diagnostics it produces a
+//! [`Snapshot`]: the completion items and the definition/reference [`Index`]
+//! for the revision that was analyzed.
+//!
+//! [`analyze_isolated`] is what the server calls: the same analysis on its own
+//! thread with a 64 MB stack, with panics turned into a diagnostic, so a
+//! pathological document (a 600-term `1 + 1 + …` overflows the 8 MB default
+//! stack) can neither crash the process nor stall the serve task.
 
-use lalrpop_util::ParseError;
+use std::any::Any;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
 use ropey::Rope;
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Range};
 
 use crate::lsp::completion::{self, CompletionSnapshot};
-use crate::lsp::conversions::{byte_to_position, span_to_range};
+use crate::lsp::conversions::span_to_range;
+use crate::lsp::index::Index;
 use crate::semantic::CompileError;
 use crate::symboltable::SymbolTable;
-use crate::syntax::ParseUserError;
 
-/// Diagnostics for a document, plus the completion items its symbols imply.
+/// Stack for the analysis thread. Matches the stack the CLI runs programs on
+/// (`src/main.rs`), so anything the CLI can check, the server can too.
+pub const ANALYSIS_STACK_SIZE: usize = 64 * 1024 * 1024;
+
+/// Everything the server keeps about a revision that parsed: what to offer
+/// for completion, and where every name is defined and used.
 ///
-/// `completions` is `Some` whenever the text parsed — even if semantic analysis
-/// then failed, since a partially-prepared symbol table still holds every symbol
-/// resolved before the error, which is exactly what completion wants. It is
-/// `None` only when parsing failed outright, in which case there is no AST to
-/// walk and the caller should keep its last good snapshot.
+/// Both members are plain owned data. The `SymbolTable` itself holds `Rc<str>`
+/// and so is neither `Send` nor `Sync`; the server needs to hold this across
+/// `.await` points.
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    pub completions: CompletionSnapshot,
+    pub index: Index,
+}
+
+impl Snapshot {
+    /// The snapshot for a document that has never parsed: keywords and
+    /// built-in methods, no definitions.
+    pub fn builtins_only() -> Snapshot {
+        let index = Index::default();
+        Snapshot {
+            completions: completion::snapshot(&builtins_only(), &index),
+            index,
+        }
+    }
+}
+
+/// Diagnostics for a document, plus the snapshot its symbols imply.
 ///
-/// Note this carries a [`CompletionSnapshot`] rather than the `SymbolTable`
-/// itself: the table holds `Rc<str>` and so is neither `Send` nor `Sync`, and
-/// the server needs to hold this across `.await` points.
+/// `snapshot` is `Some` whenever the text parsed — even if semantic analysis
+/// then failed, since a partially-prepared symbol table still holds every
+/// symbol resolved before the error, which is exactly what completion wants.
+/// It is `None` only when parsing failed outright, in which case there is no
+/// AST to walk and the caller should keep its last good snapshot.
+#[derive(Debug)]
 pub struct Analysis {
     pub diagnostics: Vec<Diagnostic>,
-    pub completions: Option<CompletionSnapshot>,
+    pub snapshot: Option<Snapshot>,
+}
+
+impl Analysis {
+    /// The result reported when the analyzer itself failed (panicked, or its
+    /// thread could not be started): one diagnostic at the top of the
+    /// document, no snapshot.
+    pub fn internal_error(message: String) -> Analysis {
+        Analysis {
+            diagnostics: vec![Diagnostic {
+                range: Range::default(),
+                severity: Some(DiagnosticSeverity::ERROR),
+                source: Some("lift".to_string()),
+                message: format!("internal error: {message}"),
+                ..Default::default()
+            }],
+            snapshot: None,
+        }
+    }
 }
 
 /// Analyze a document: parse, then run the same `prepare` pass the CLI uses.
-/// A parse failure yields a single diagnostic at the offending token;
-/// otherwise semantic errors are mapped through their source spans.
+/// Every error `prepare` reports becomes a diagnostic, in the order reported;
+/// a parse error yields a single diagnostic at the offending token.
 pub fn analyze(rope: &Rope) -> Analysis {
     let text = rope.to_string();
     let parser = crate::grammar::ProgramParser::new();
     match parser.parse(&text) {
         Err(e) => Analysis {
-            diagnostics: vec![parse_error_to_diagnostic(&e, rope)],
-            completions: None,
+            diagnostics: vec![compile_error_to_diagnostic(
+                &CompileError::from_parse_error(&e),
+                rope,
+            )],
+            snapshot: None,
         },
         Ok(mut ast) => {
             let mut symbols = SymbolTable::new();
@@ -51,11 +105,52 @@ pub fn analyze(rope: &Rope) -> Analysis {
                     .map(|ce| compile_error_to_diagnostic(ce, rope))
                     .collect(),
             };
+            let index = Index::build(&ast, &text);
             Analysis {
                 diagnostics,
-                completions: Some(completion::snapshot(&symbols)),
+                snapshot: Some(Snapshot {
+                    completions: completion::snapshot(&symbols, &index),
+                    index,
+                }),
             }
         }
+    }
+}
+
+/// [`analyze`] on a dedicated thread with [`ANALYSIS_STACK_SIZE`] of stack,
+/// with a panic in the front end reported as a diagnostic instead of taking
+/// the process down. Blocks the calling thread until the analysis finishes.
+pub fn analyze_isolated(rope: &Rope) -> Analysis {
+    let rope = rope.clone();
+    run_on_big_stack(move || analyze(&rope)).unwrap_or_else(Analysis::internal_error)
+}
+
+/// Run `f` to completion on a fresh thread with a large stack, returning its
+/// result or a description of the panic that stopped it.
+fn run_on_big_stack<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let handle = std::thread::Builder::new()
+        .name("lift-analysis".to_string())
+        .stack_size(ANALYSIS_STACK_SIZE)
+        .spawn(move || catch_unwind(AssertUnwindSafe(f)))
+        .map_err(|e| format!("could not start the analysis thread: {e}"))?;
+    match handle.join() {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(payload)) | Err(payload) => Err(format!(
+            "the analyzer panicked: {}",
+            panic_message(payload.as_ref())
+        )),
+    }
+}
+
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
     }
 }
 
@@ -72,21 +167,14 @@ pub fn builtins_only() -> SymbolTable {
     symbols
 }
 
-/// Best-effort symbol table for a standalone snippet: parse + prepare, ignoring
-/// any errors. Falls back to [`builtins_only`] when the text doesn't parse.
-///
-/// Callers that can do better — the server keeps the last snapshot that parsed —
-/// should prefer that.
-pub fn analyze_symbols(text: &str) -> SymbolTable {
-    let mut symbols = SymbolTable::new();
-    let parser = crate::grammar::ProgramParser::new();
-    match parser.parse(text) {
-        Ok(mut ast) => {
-            let _ = ast.prepare(&mut symbols);
-            symbols
-        }
-        Err(_) => builtins_only(),
-    }
+/// Best-effort snapshot for a standalone snippet: parse + prepare, ignoring
+/// any errors, falling back to [`Snapshot::builtins_only`] when the text
+/// doesn't parse. The server keeps the last snapshot that parsed instead;
+/// this is for tests and one-off callers.
+pub fn snapshot_for(text: &str) -> Snapshot {
+    analyze(&Rope::from_str(text))
+        .snapshot
+        .unwrap_or_else(Snapshot::builtins_only)
 }
 
 fn compile_error_to_diagnostic(e: &CompileError, rope: &Rope) -> Diagnostic {
@@ -96,54 +184,6 @@ fn compile_error_to_diagnostic(e: &CompileError, rope: &Rope) -> Diagnostic {
         source: Some("lift".to_string()),
         message: format!("{}: {}", e.kind().name(), e.message()),
         ..Default::default()
-    }
-}
-
-/// Generic over the parser's token type so it works with whatever the LALRPOP
-/// built-in lexer produces. Every variant carries byte offsets; errors raised
-/// from grammar actions (`User`) carry their own span.
-fn parse_error_to_diagnostic<T: std::fmt::Display>(
-    e: &ParseError<usize, T, ParseUserError>,
-    rope: &Rope,
-) -> Diagnostic {
-    let (start, end, message) = match e {
-        ParseError::InvalidToken { location } => {
-            (*location, *location, "invalid token".to_string())
-        }
-        ParseError::UnrecognizedEof { location, expected } => (
-            *location,
-            *location,
-            format!("unexpected end of input{}", expected_suffix(expected)),
-        ),
-        ParseError::UnrecognizedToken {
-            token: (s, tok, e),
-            expected,
-        } => (
-            *s,
-            *e,
-            format!("unexpected token `{tok}`{}", expected_suffix(expected)),
-        ),
-        ParseError::ExtraToken { token: (s, tok, e) } => (*s, *e, format!("extra token `{tok}`")),
-        ParseError::User { error } => (
-            error.span.start(),
-            error.span.end(),
-            error.message.to_string(),
-        ),
-    };
-    Diagnostic {
-        range: Range::new(byte_to_position(rope, start), byte_to_position(rope, end)),
-        severity: Some(DiagnosticSeverity::ERROR),
-        source: Some("lift".to_string()),
-        message,
-        ..Default::default()
-    }
-}
-
-fn expected_suffix(expected: &[String]) -> String {
-    if expected.is_empty() {
-        String::new()
-    } else {
-        format!("; expected one of: {}", expected.join(", "))
     }
 }
 
@@ -174,6 +214,37 @@ mod tests {
         let d = diags("let x = ;");
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].severity, Some(DiagnosticSeverity::ERROR));
+        assert!(
+            d[0].message.starts_with("Parse Error: "),
+            "got: {}",
+            d[0].message
+        );
+    }
+
+    #[test]
+    fn parse_error_lands_on_the_unexpected_token() {
+        let src = "let x = ;";
+        let d = diags(src);
+        assert_eq!(covered(src, &d[0]), ";");
+        assert!(
+            d[0].message.contains("unexpected token"),
+            "got: {}",
+            d[0].message
+        );
+    }
+
+    #[test]
+    fn unexpected_end_of_input_is_reported_at_the_end() {
+        let src = "let x = 1 +";
+        let d = diags(src);
+        assert_eq!(d.len(), 1);
+        assert!(
+            d[0].message.contains("end of input"),
+            "got: {}",
+            d[0].message
+        );
+        assert_eq!(d[0].range.start.line, 0);
+        assert_eq!(d[0].range.start.character, src.len() as u32);
     }
 
     #[test]
@@ -317,7 +388,90 @@ mod tests {
         let src = "let x = 99999999999999999999;\noutput(x)";
         let d = diags(src);
         assert_eq!(d.len(), 1);
-        assert!(d[0].message.contains("out of range"), "got: {}", d[0].message);
+        assert!(
+            d[0].message.contains("out of range"),
+            "got: {}",
+            d[0].message
+        );
         assert_eq!(covered(src, &d[0]), "99999999999999999999");
+    }
+
+    #[test]
+    fn every_reported_error_is_published_in_order() {
+        // Whatever number of errors `prepare` reports, they all come through,
+        // in the order reported, each with its own location.
+        let src = "let a: Int = 'x';\nlet b: Str = 1;\noutput(a)";
+        let mut ast = crate::grammar::ProgramParser::new().parse(src).unwrap();
+        let mut symbols = SymbolTable::new();
+        let expected: Vec<String> = match ast.prepare(&mut symbols) {
+            Ok(()) => Vec::new(),
+            Err(errors) => errors
+                .iter()
+                .map(|e| format!("{}: {}", e.kind().name(), e.message()))
+                .collect(),
+        };
+        assert!(!expected.is_empty());
+        let got: Vec<String> = diags(src).into_iter().map(|d| d.message).collect();
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn snapshot_is_kept_when_only_type_checking_fails() {
+        let a = analyze(&Rope::from_str(
+            "let s = 'hi';\nlet z: Int = true;\noutput(s)",
+        ));
+        assert!(!a.diagnostics.is_empty());
+        let snapshot = a.snapshot.expect("a parsed document has a snapshot");
+        assert!(snapshot.index.definitions().iter().any(|d| d.name == "s"));
+    }
+
+    #[test]
+    fn no_snapshot_when_parsing_fails() {
+        let a = analyze(&Rope::from_str("let = ;"));
+        assert!(a.snapshot.is_none());
+    }
+
+    /// A 2000-term expression needs far more than the 8 MB the server's own
+    /// task has; the isolated analysis runs it on a 64 MB stack.
+    #[test]
+    fn deeply_nested_expression_does_not_crash() {
+        let terms = vec!["1"; 2000].join(" + ");
+        let src = format!("let x = {terms};\noutput(x)");
+        let a = analyze_isolated(&Rope::from_str(&src));
+        assert!(
+            a.diagnostics
+                .iter()
+                .all(|d| !d.message.starts_with("internal error")),
+            "got: {:?}",
+            a.diagnostics
+        );
+        assert!(a.snapshot.is_some());
+    }
+
+    #[test]
+    fn a_panic_becomes_a_diagnostic_instead_of_propagating() {
+        let err = run_on_big_stack(|| -> () { panic!("boom") }).unwrap_err();
+        assert!(err.contains("boom"), "got: {err}");
+        let a = Analysis::internal_error(err);
+        assert_eq!(a.diagnostics.len(), 1);
+        assert!(a.diagnostics[0].message.contains("internal error"));
+        assert!(a.diagnostics[0].message.contains("boom"));
+        assert!(a.snapshot.is_none());
+    }
+
+    #[test]
+    fn isolated_analysis_matches_in_thread_analysis() {
+        let rope = Rope::from_str("let z: Int = true;\noutput(z)");
+        let direct: Vec<String> = analyze(&rope)
+            .diagnostics
+            .into_iter()
+            .map(|d| d.message)
+            .collect();
+        let isolated: Vec<String> = analyze_isolated(&rope)
+            .diagnostics
+            .into_iter()
+            .map(|d| d.message)
+            .collect();
+        assert_eq!(direct, isolated);
     }
 }

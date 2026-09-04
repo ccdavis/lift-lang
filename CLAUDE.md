@@ -42,8 +42,8 @@ cargo check
 # also built by a plain `cargo build` / `cargo install --path .`)
 cargo build --bin lift-lsp
 
-# Smoke-test the language server over stdio
-scripts/lsp_smoke.sh
+# Exercise the language server end to end (in-process, over the LSP transport)
+cargo test --test lsp_tests
 
 # Interpreter/JIT-only build without the LSP dependencies (tokio, tower-lsp)
 cargo build --no-default-features

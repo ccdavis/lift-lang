@@ -1,8 +1,18 @@
 # Lift for Neovim
 
 A self-contained drop-in plugin: filetype detection for `.lt`, the `lift-lsp`
-language server (diagnostics + completion), and tree-sitter highlighting. It
-needs **no** `nvim-treesitter` and **no** extra Lua config.
+language server (diagnostics, completion, hover, go-to-definition, document
+symbols), and tree-sitter highlighting. It needs **no** `nvim-treesitter` and
+**no** extra Lua config.
+
+## Requirements
+
+- **Neovim 0.8 or newer.** The plugin uses `vim.lsp.start` and
+  `vim.treesitter.start`, both added in 0.8. On older versions it warns once
+  and skips the language server and highlighting (filetype detection still
+  works).
+- `lift-lsp` on your `PATH` (see below).
+- A C compiler, if you build the tree-sitter parser with `./install.sh --neovim`.
 
 ## Install
 
