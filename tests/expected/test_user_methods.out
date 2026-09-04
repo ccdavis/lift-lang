@@ -1,0 +1,38 @@
+'--- Angle ---' 
+'450 normalized:' 90 
+'-45 normalized:' 315 
+'180 normalized:' 180 
+'45 doubled:' 90 
+'45 halved:' 22.5 
+'200 doubled then normalized:' 40 
+'30 doubled twice:' 120 
+'inferred then doubled:' 180 
+'--- Celsius and Fahrenheit ---' 
+'0 C =' 32 'F' 
+'100 C =' 212 'F' 
+'68 F =' 20 'C' 
+'round trip:' 100 
+'--- Percentage and Multiplier ---' 
+'50% of 100:' 50 
+'50% as decimal:' 0.5 
+'10% of 80:' 8 
+'2x of 10:' 20 
+'1.5x increased:' 2 
+'increased, applied to 8:' 16 
+'--- Age ---' 
+'10 child/teen/adult:' true false false 
+'16 child/teen/adult:' false true false 
+'25 child/teen/adult:' false false true 
+'16 >= 10?' true 
+'--- Score ---' 
+'grades:' 'A' 'B' 'C' 'F' 
+'--- Counter and Level ---' 
+'5 incremented:' 6 
+'5 doubled:' 10 
+'incremented then doubled:' 12 
+'incremented twice:' 7 
+'10 + 5 bonus:' 15 
+'10 is max?' false 
+'status:' 'MAX' 
+'done' 
+Unit

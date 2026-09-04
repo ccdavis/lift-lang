@@ -1,0 +1,29 @@
+// Identifiers are [a-zA-Z_][a-zA-Z0-9_]*: underscores may lead, trail,
+// repeat or stand alone, in variables, parameters, functions, types and
+// field names.
+
+let _leading = 1;
+let trailing_ = 2;
+let snake_case_name = 3;
+let with_numbers_123 = 4;
+let __double = 5;
+let a_b_c_d = _leading + trailing_ + snake_case_name + with_numbers_123 + __double;
+output(a_b_c_d);                                          // 15
+
+function add_two_numbers(first_num: Int, second_num: Int): Int {
+    first_num + second_num
+};
+output(add_two_numbers(first_num: 1, second_num: 2));     // 3
+
+type My_Type = struct (field_one: Int, _field_two: Str);
+let v = My_Type(field_one: 5, _field_two: 'x');
+output(v.field_one, v._field_two);                        // 5 'x'
+
+function My_Type.field_sum_(): Int {
+    let text_len_ = len(self._field_two);
+    self.field_one + text_len_
+};
+output(v.field_sum_());                                   // 6
+
+let _ = 9;
+output(_)                                                 // 9

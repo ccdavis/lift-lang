@@ -1,0 +1,34 @@
+'=== User-Defined Methods on Collection Types ===' 
+'' 
+'--- Test 1: Errors (List of Str) ---' 
+'Errors:' ['File not found','Permission denied','Timeout'] 
+'has_errors:' true 
+'count:' 3 
+'first_error:' 'File not found' 
+'Empty errors has_errors:' false 
+'' 
+'--- Test 2: Names (List of Str) ---' 
+'Names:' ['Alice','Bob','Carol'] 
+'formatted:' 'Alice, Bob, Carol' 
+'has_name:' true 
+'' 
+'--- Test 3: AgeMap (Map of Str to Int) ---' 
+'Ages:' {'Alice':25,'Bob':30,'Carol':35} 
+'has Alice:' true 
+'has Dave:' false 
+'person_count:' 3 
+'' 
+'--- Test 4: ScoreMap (Map of Str to Int) ---' 
+'Scores:' {'Player1':100,'Player2':85} 
+'players:' ['Player1','Player2'] 
+'is_empty_game:' false 
+'' 
+'--- Test 5: Built-in Methods on Type Aliases ---' 
+'First name:' 'Alice' 
+'Last name:' 'Carol' 
+'Reversed:' ['Carol','Bob','Alice'] 
+'Direct len:' 3 
+'Subset formatted:' 'Alice, Bob' 
+'' 
+'=== All Collection Type Tests Passed ===' 
+Unit

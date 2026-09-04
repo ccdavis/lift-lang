@@ -1,0 +1,28 @@
+// Maps display, and `keys()`/`values()` list, their entries in key order,
+// whatever the order in the literal was. Str keys sort by character value
+// (so upper-case letters come before lower-case ones), Bool keys as
+// false < true.
+
+let by_name = #{'zebra': 1, 'apple': 2, 'mango': 3};
+output(by_name);            // {'apple':2,'mango':3,'zebra':1}
+output(by_name.keys());     // ['apple','mango','zebra']
+output(by_name.values());   // [2,3,1]
+
+let by_number = #{30: 'c', 10: 'a', 20: 'b'};
+output(by_number);          // {10:'a',20:'b',30:'c'}
+output(by_number.keys());   // [10,20,30]
+output(by_number.values()); // ['a','b','c']
+
+// Numeric order, not string order: 9 comes before 100.
+let wide = #{100: 'hundred', 9: 'nine', 1000: 'thousand'};
+output(wide);               // {9:'nine',100:'hundred',1000:'thousand'}
+output(wide.keys());        // [9,100,1000]
+
+let by_bool = #{true: 'yes', false: 'no'};
+output(by_bool);            // {false:'no',true:'yes'}
+output(by_bool.keys());     // [false,true]
+output(by_bool.values());   // ['no','yes']
+
+let by_case = #{'b': 1, 'B': 2, 'a': 3, 'A': 4};
+output(by_case);            // {'A':4,'B':2,'a':3,'b':1}
+output(by_case.keys())      // ['A','B','a','b']

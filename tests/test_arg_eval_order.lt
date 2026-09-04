@@ -1,0 +1,27 @@
+// Call arguments are evaluated in source order, then bound to parameters
+// by name. `itrace` prints its tag when it is evaluated, so the order of
+// the printed tags shows the evaluation order.
+
+function itrace(tag: Str, v: Int): Int { output(tag); v };
+function sub(x: Int, y: Int): Int { x - y };
+
+// Arguments written out of parameter order: 'y' is printed before 'x',
+// and the values still land on the right parameters (1 - 2 = -1).
+output(sub(y: itrace(tag: 'y', v: 2), x: itrace(tag: 'x', v: 1)));   // 'y' 'x' -1
+output(sub(x: itrace(tag: 'x', v: 1), y: itrace(tag: 'y', v: 2)));   // 'x' 'y' -1
+
+// Operands of a binary operator: left before right.
+output(itrace(tag: 'left', v: 10) - itrace(tag: 'right', v: 3));     // 'left' 'right' 7
+
+// Nested calls: an inner call is evaluated where its argument appears.
+output(sub(x: itrace(tag: 'outer-x', v: 5),
+           y: sub(x: itrace(tag: 'inner-x', v: 3), y: itrace(tag: 'inner-y', v: 1))));  // 3
+
+// List elements and struct fields follow source order too.
+output([itrace(tag: 'e0', v: 0), itrace(tag: 'e1', v: 1)]);          // [0,1]
+type P = struct (a: Int, b: Int);
+output(P(b: itrace(tag: 'field-b', v: 2), a: itrace(tag: 'field-a', v: 1)));  // P { a: 1, b: 2 }
+
+// Method call: the receiver is evaluated before the arguments.
+function Int.minus(y: Int): Int { self - y };
+output(itrace(tag: 'receiver', v: 10).minus(y: itrace(tag: 'arg', v: 4)))    // 6

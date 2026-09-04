@@ -1,0 +1,5 @@
+// An `if` without `else` has type Unit, so its then-branch must be Unit
+// too; an `if` that produces a value needs an `else` (exit 2).
+let x = 10;
+let v = if x > 5 { 42 };
+output(v)

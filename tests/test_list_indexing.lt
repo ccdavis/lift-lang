@@ -1,0 +1,31 @@
+// List indexing: literal, variable and expression indices; lists of every
+// element type; nested lists indexed directly and through a variable;
+// indexing a list literal.
+
+let nums = [10, 20, 30, 40, 50];
+output(nums[0]);           // 10
+output(nums[2]);           // 30
+output(nums[4]);           // 50
+
+let i = 2;
+output(nums[i]);           // 30
+output(nums[1 + 1]);       // 30
+output(nums[i - 1]);       // 20
+let n = len(nums);
+output(nums[n - 1]);       // 50
+
+let strings = ['hello', 'world', 'lift'];
+output(strings[1]);        // 'world'
+let bools = [true, false, true];
+output(bools[1]);          // false
+let floats = [1.5, 2.5, 3.5];
+output(floats[2]);         // 3.5
+
+let matrix = [[1, 2], [3, 4], [5, 6]];
+let row1 = matrix[1];
+output(row1[1]);           // 4
+output(matrix[0][1]);      // 2
+output(matrix[2][0]);      // 5
+output(matrix[i][0]);      // 5
+
+output([10, 20, 30][1])    // 20

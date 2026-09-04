@@ -1,0 +1,28 @@
+'--- Message ---' 
+'Hello!' 
+'Hello?' 
+'(hello)' 
+'Hello!?' 
+'HELLO!' 
+'HELLO!' 
+'--- PersonName ---' 
+'Mr./Ms. Alice' 
+'Hey Alice!' 
+'ALICE!!!' 
+'A' 
+'--- Username and Password ---' 
+'mixedcase' 
+true 
+false 
+true '****' 
+false 
+'--- Email ---' 
+true 
+'user@example.com' 
+'USER@EXAMPLE.COM' 
+true 
+true 
+16 
+'ok' 
+'done' 
+Unit

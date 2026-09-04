@@ -1,0 +1,131 @@
+// User-defined methods on numeric type aliases (Flt and Int).
+// Covers: several aliases of the same base type, each with its own
+// methods; methods returning the alias, the base type, another alias or
+// Bool; if/else-if chains and `and` inside a method; methods with extra
+// parameters; chaining custom methods; inferring the alias type from a
+// method result; comparing an alias value with a plain literal; a method
+// result driving an `if`.
+
+type Angle = Flt;
+type Celsius = Flt;
+type Fahrenheit = Flt;
+type Percentage = Flt;
+type Multiplier = Flt;
+type Age = Int;
+type Score = Int;
+type Counter = Int;
+type Level = Int;
+
+// --- Flt aliases ---
+function Angle.normalize(): Angle {
+    if self > 360.0 {
+        self - 360.0
+    } else if self < 0.0 {
+        self + 360.0
+    } else {
+        self
+    }
+};
+function Angle.double(): Angle { self * 2.0 };
+function Angle.half(): Angle { self / 2.0 };
+
+// A method may return a different alias of the same base type.
+function Celsius.to_fahrenheit(): Fahrenheit { self * 1.8 + 32.0 };
+function Fahrenheit.to_celsius(): Celsius { (self - 32.0) / 1.8 };
+
+// Methods with parameters.
+function Percentage.portion(amount: Flt): Flt { amount * (self / 100.0) };
+function Percentage.as_decimal(): Flt { self / 100.0 };
+function Multiplier.apply_to(value: Flt): Flt { value * self };
+function Multiplier.increase(): Multiplier { self + 0.5 };
+
+// --- Int aliases ---
+function Age.is_child(): Bool { self < 13 };
+function Age.is_teen(): Bool { self >= 13 and self < 20 };
+function Age.is_adult(): Bool { self >= 18 };
+function Score.grade(): Str {
+    if self >= 90 {
+        'A'
+    } else if self >= 80 {
+        'B'
+    } else if self >= 70 {
+        'C'
+    } else {
+        'F'
+    }
+};
+function Counter.increment(): Counter { self + 1 };
+function Counter.double(): Counter { self * 2 };
+function Level.with_bonus(bonus: Int): Level { self + bonus };
+function Level.is_max(): Bool { self >= 100 };
+
+output('--- Angle ---');
+let a1: Angle = 450.0;
+output('450 normalized:', a1.normalize());                 // 90
+let a2: Angle = -45.0;
+output('-45 normalized:', a2.normalize());                 // 315
+let a3: Angle = 180.0;
+output('180 normalized:', a3.normalize());                 // 180 (unchanged)
+let a4: Angle = 45.0;
+output('45 doubled:', a4.double());                        // 90
+output('45 halved:', a4.half());                           // 22.5
+let a5: Angle = 200.0;
+output('200 doubled then normalized:', a5.double().normalize());   // 40
+let a6: Angle = 30.0;
+let twice = a6.double().double();
+output('30 doubled twice:', twice);                        // 120
+// The alias type is inferred from a method result, so its methods remain
+// available on the result.
+let normalized = a1.normalize();
+output('inferred then doubled:', normalized.double());     // 180
+
+output('--- Celsius and Fahrenheit ---');
+let freezing: Celsius = 0.0;
+output('0 C =', freezing.to_fahrenheit(), 'F');            // 32
+let boiling: Celsius = 100.0;
+output('100 C =', boiling.to_fahrenheit(), 'F');           // 212
+let room: Fahrenheit = 68.0;
+output('68 F =', room.to_celsius(), 'C');                  // 20
+output('round trip:', boiling.to_fahrenheit().to_celsius());   // 100
+
+output('--- Percentage and Multiplier ---');
+let half: Percentage = 50.0;
+output('50% of 100:', half.portion(amount: 100.0));        // 50
+output('50% as decimal:', half.as_decimal());              // 0.5
+let tenth: Percentage = 10.0;
+output('10% of 80:', tenth.portion(amount: 80.0));         // 8
+let m1: Multiplier = 2.0;
+output('2x of 10:', m1.apply_to(value: 10.0));             // 20
+let m2: Multiplier = 1.5;
+output('1.5x increased:', m2.increase());                  // 2
+let m3 = m2.increase();
+output('increased, applied to 8:', m3.apply_to(value: 8.0));   // 16
+
+output('--- Age ---');
+let age1: Age = 10;
+output('10 child/teen/adult:', age1.is_child(), age1.is_teen(), age1.is_adult());  // true false false
+let age2: Age = 16;
+output('16 child/teen/adult:', age2.is_child(), age2.is_teen(), age2.is_adult());  // false true false
+let age3: Age = 25;
+output('25 child/teen/adult:', age3.is_child(), age3.is_teen(), age3.is_adult());  // false false true
+output('16 >= 10?', age2 >= 10);                           // true (alias compared with Int)
+
+output('--- Score ---');
+let s1: Score = 95;
+let s2: Score = 85;
+let s3: Score = 75;
+let s4: Score = 50;
+output('grades:', s1.grade(), s2.grade(), s3.grade(), s4.grade());   // 'A' 'B' 'C' 'F'
+
+output('--- Counter and Level ---');
+let c: Counter = 5;
+output('5 incremented:', c.increment());                   // 6
+output('5 doubled:', c.double());                          // 10
+output('incremented then doubled:', c.increment().double());   // 12
+output('incremented twice:', c.increment().increment());   // 7
+let lvl: Level = 10;
+output('10 + 5 bonus:', lvl.with_bonus(bonus: 5));         // 15
+output('10 is max?', lvl.is_max());                        // false
+let status = if lvl.with_bonus(bonus: 90).is_max() { 'MAX' } else { 'NORMAL' };
+output('status:', status);                                 // 'MAX'
+output('done')

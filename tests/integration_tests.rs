@@ -1120,43 +1120,21 @@ fn test_lt_file_simple_list() {
 
 #[test]
 fn test_lt_file_test_lists() {
-    // This should fail because of empty list without type annotation
-    let result = run_lift_file("tests/test_lists_error.lt");
-    assert!(result.is_err());
-    assert!(result.unwrap_err().contains("Cannot infer type"));
-}
-
-#[test]
-fn test_lt_file_test_lists_simple() {
-    let result = run_lift_file("tests/test_lists_simple.lt").unwrap();
+    let result = run_lift_file("tests/test_lists.lt").unwrap();
     // The test file outputs various lists and returns Unit
     assert_eq!(result, Value::Unit);
 }
 
 #[test]
 fn test_lt_file_list_indexing() {
-    let result = run_lift_file("tests/test_list_indexing_simple.lt").unwrap();
-    // The test file outputs indexed values and returns Unit
-    assert_eq!(result, Value::Unit);
-}
-
-#[test]
-fn test_lt_file_list_indexing_comprehensive() {
-    let result = run_lift_file("tests/test_list_indexing_final.lt").unwrap();
+    let result = run_lift_file("tests/test_list_indexing.lt").unwrap();
     // The test file tests various indexing scenarios and returns Unit
     assert_eq!(result, Value::Unit);
 }
 
 #[test]
 fn test_lt_file_map_indexing() {
-    let result = run_lift_file("tests/test_map_indexing_simple.lt").unwrap();
-    // The test file outputs indexed values and returns Unit
-    assert_eq!(result, Value::Unit);
-}
-
-#[test]
-fn test_lt_file_map_indexing_comprehensive() {
-    let result = run_lift_file("tests/test_map_indexing_comprehensive.lt").unwrap();
+    let result = run_lift_file("tests/test_map_indexing.lt").unwrap();
     // The test file tests various map indexing scenarios and returns Unit
     assert_eq!(result, Value::Unit);
 }
@@ -1165,20 +1143,6 @@ fn test_lt_file_map_indexing_comprehensive() {
 fn test_lt_file_test_maps() {
     let result = run_lift_file("tests/test_maps.lt").unwrap();
     // The test file outputs various maps and returns Unit
-    assert_eq!(result, Value::Unit);
-}
-
-#[test]
-fn test_lt_file_test_maps_simple() {
-    let result = run_lift_file("tests/test_maps_simple.lt").unwrap();
-    // The test file outputs various maps and returns Unit
-    assert_eq!(result, Value::Unit);
-}
-
-#[test]
-fn test_lt_file_test_runtime_collections() {
-    let result = run_lift_file("tests/test_runtime_collections.lt").unwrap();
-    // The test file outputs various runtime collections and returns Unit
     assert_eq!(result, Value::Unit);
 }
 

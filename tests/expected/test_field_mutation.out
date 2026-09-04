@@ -1,0 +1,6 @@
+Person { age: 30, name: 'Alice' } 
+Person { age: 31, name: 'Alice' } 
+Point { x: 0, y: 0 } 
+Point { x: 5, y: 0 } 
+Point { x: 5, y: 10 } 
+42

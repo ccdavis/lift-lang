@@ -1,4 +1,5 @@
-// Test implicit self parameter in methods
+// Method syntax: `self` is implicit in a method body and is supplied by
+// the receiver of the call; it is never declared or passed explicitly.
 
 // Define method without explicit self parameter
 function Str.double(): Str {

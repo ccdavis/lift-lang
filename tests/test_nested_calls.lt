@@ -1,0 +1,17 @@
+// Calls nested inside argument lists, receivers, operands and indices.
+
+function inc(n: Int): Int { n + 1 };
+function twice(n: Int): Int { n * 2 };
+function add(a: Int, b: Int): Int { a + b };
+function greet(name: Str): Str { 'hi ' + name };
+
+output(inc(n: twice(n: inc(n: 1))));                          // 5
+output(add(a: inc(n: 1), b: twice(n: add(a: 1, b: 2))));      // 8
+output(add(a: add(a: add(a: 1, b: 2), b: 3), b: 4) * inc(n: 0));  // 10
+output(add(a: len('abc'), b: len([1, 2])));                   // 5
+output(inc(n: len('abc'.upper().substring(start: 0, end: 2))));  // 3
+output(twice(n: [1, 2, 3].reverse().first()));                // 6
+output([10, 20, 30][inc(n: 0)]);                              // 20
+output(greet(name: greet(name: 'x').upper()));                // 'hi HI X'
+let picked = if inc(n: 1) = twice(n: 1) { greet(name: 'same') } else { greet(name: 'different') };
+output(picked)                                                // 'hi same'

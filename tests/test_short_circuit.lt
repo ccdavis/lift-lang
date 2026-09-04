@@ -1,0 +1,23 @@
+// `and` and `or` short-circuit: the right operand is evaluated only when
+// it can change the result. `trace` prints its tag when it is evaluated.
+
+function trace(tag: Str, v: Bool): Bool { output(tag); v };
+
+output(false and trace(tag: 'and-rhs', v: true));     // false, no tag
+output(true and trace(tag: 'and-rhs-2', v: false));   // 'and-rhs-2' then false
+output(true or trace(tag: 'or-rhs', v: false));       // true, no tag
+output(false or trace(tag: 'or-rhs-2', v: true));     // 'or-rhs-2' then true
+
+// The usual guard idiom: the index is only evaluated when the list is
+// non-empty, so an empty list does not raise an out-of-bounds error.
+let xs: List of Int = [];
+let n = len(xs);
+output(n > 0 and xs[0] = 1);      // false
+output(n = 0 or xs[0] = 1);       // true
+let ys = [7];
+let m = len(ys);
+output(m > 0 and ys[0] = 7);      // true
+
+// Short-circuit inside an if condition.
+let v = if n > 0 and xs[0] = 1 { 'yes' } else { 'no' };
+output(v)                         // 'no'

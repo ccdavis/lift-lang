@@ -1,0 +1,5 @@
+// A closure may capture only immutable bindings; capturing a `let var` is
+// a compile error (exit 2). Copy it into a `let` first.
+let var n = 0;
+let f = Lambda (x: Int): Int { x + n };
+output(f(x: 1))

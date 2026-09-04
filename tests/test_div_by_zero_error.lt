@@ -1,0 +1,5 @@
+// Integer division by zero is a runtime error (exit 1) in both backends.
+let d = 0;
+output('before');
+output(10 / d);
+output('never printed')

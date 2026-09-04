@@ -1,0 +1,23 @@
+// `len`, `substring` and the other string methods count characters, not
+// bytes, so they behave the same on non-ASCII text.
+
+let s = 'héllo wörld';
+output(s);                                  // 'héllo wörld'
+output(len(s));                             // 11 (not 13 bytes)
+output(s.upper());                          // 'HÉLLO WÖRLD'
+output(s.substring(start: 1, end: 2));      // 'é'
+output(s.substring(start: 6, end: 11));     // 'wörld'
+output(s.contains(substring: 'wör'));       // true
+output(s.split(delimiter: ' '));            // ['héllo','wörld']
+output(s.replace(old: 'ö', new: 'o'));      // 'héllo world'
+output(s.starts_with(prefix: 'hé'));        // true
+output(s.ends_with(suffix: 'ld'));          // true
+
+let j = '日本語';
+output(len(j));                             // 3
+output(j.substring(start: 1, end: 3));      // '本語'
+output(j + '!');                            // '日本語!'
+output(j = '日本語');                       // true
+
+output('  ü  '.trim());                     // 'ü'
+output('Ünïcödé'.lower())                   // 'ünïcödé'

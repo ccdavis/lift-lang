@@ -1,0 +1,4 @@
+// An integer literal that does not fit a signed 64-bit Int is a parse
+// error (exit 3).
+let x = 99999999999999999999;
+output(x)

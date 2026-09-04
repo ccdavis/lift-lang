@@ -1,0 +1,4 @@
+// Only \' \\ \n and \t are valid escapes; anything else is a parse error
+// (exit 3).
+let s = 'a\qb';
+output(s)

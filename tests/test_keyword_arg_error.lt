@@ -1,0 +1,4 @@
+// Every call names its arguments; a name that is not a parameter of the
+// callee is a compile error (exit 2).
+function add(x: Int, y: Int): Int { x + y };
+output(add(x: 1, z: 2))

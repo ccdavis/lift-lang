@@ -1,0 +1,55 @@
+// Recursion where every frame has its own locals: a local bound before a
+// recursive call must still hold its value after the call returns, for
+// both stack (Int) and heap (Str) locals, and a `let var` local must be
+// private to its frame.
+
+function fib(n: Int): Int {
+    if n < 2 { n } else {
+        let a = fib(n: n - 1);
+        let b = fib(n: n - 2);
+        a + b
+    }
+};
+output(fib(n: 20));                          // 6765
+
+function pow(base: Int, exp: Int): Int {
+    if exp = 0 { 1 } else {
+        let half = pow(base: base, exp: exp / 2);
+        let sq = half * half;
+        if exp / 2 * 2 = exp { sq } else { sq * base }
+    }
+};
+output(pow(base: 3, exp: 10));               // 59049
+
+function sum_list(xs: List of Int, i: Int): Int {
+    let n = len(xs);
+    if i >= n { 0 } else {
+        let here = xs[i];
+        let rest = sum_list(xs: xs, i: i + 1);
+        here + rest
+    }
+};
+output(sum_list(xs: [1, 2, 3, 4], i: 0));    // 10
+
+function n_str(n: Int): Str {
+    if n = 0 { 'zero' } else if n = 1 { 'one' } else if n = 2 { 'two' } else { 'many' }
+};
+
+// `label` is a Str local that must survive the recursive call below it.
+function depth(n: Int): Str {
+    let label = 'level ' + n_str(n: n);
+    if n = 0 { label } else {
+        let below = depth(n: n - 1);
+        label + ' > ' + below
+    }
+};
+output(depth(n: 3));    // 'level many > level two > level one > level zero'
+
+function collatz(n: Int, steps: Int): Int {
+    if n = 1 { steps } else {
+        let var next = n / 2;
+        if next * 2 <> n { next := 3 * n + 1 };
+        collatz(n: next, steps: steps + 1)
+    }
+};
+output(collatz(n: 27, steps: 0))             // 111

@@ -1,0 +1,14 @@
+// A Range passed to and returned from functions is an ordinary value: the
+// caller's variable is unchanged afterwards.
+
+let r: Range = 1..10;
+
+function same(rg: Range): Range { rg };
+output(same(rg: r));            // 1..10
+
+function make(lo: Int, hi: Int): Range { lo..hi };
+output(make(lo: 3, hi: 4));     // 3..4
+
+let kept = same(rg: make(lo: 5, hi: 6));
+output(kept);                   // 5..6
+output(r)                       // 1..10 (still)

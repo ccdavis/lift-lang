@@ -1,0 +1,48 @@
+// Map indexing: Int, Str and Bool keys given as literals, variables and
+// expressions; lists nested in maps and maps nested in lists; the value
+// type is inferred from the map.
+
+// Int keys
+let ages = #{1: 25, 2: 30, 3: 35};
+output(ages[1]);              // 25
+output(ages[3]);              // 35
+let idx = 2;
+output(ages[idx]);            // 30
+
+// Str keys
+let capitals = #{'USA': 'Washington', 'France': 'Paris', 'Japan': 'Tokyo'};
+output(capitals['France']);   // 'Paris'
+let key = 'Japan';
+output(capitals[key]);        // 'Tokyo'
+
+// Bool keys
+let states = #{true: 'enabled', false: 'disabled'};
+output(states[true]);         // 'enabled'
+output(states[false]);        // 'disabled'
+let flags = #{true: 100, false: 0};
+let condition = 5 > 3;
+output(flags[condition]);     // 100
+output(flags[1 > 2]);         // 0
+
+// Expression keys
+let base = 10;
+let lookup = #{10: 'ten', 20: 'twenty', 30: 'thirty'};
+output(lookup[base]);         // 'ten'
+output(lookup[base + 10]);    // 'twenty'
+output(lookup[base * 3]);     // 'thirty'
+
+// Lists as values, indexed through the map
+let numbers_map = #{'first': [1, 2, 3], 'second': [4, 5, 6]};
+let letters_map = #{'first': ['a', 'b', 'c'], 'second': ['x', 'y', 'z']};
+output(numbers_map['first'][0]);    // 1
+output(letters_map['second'][2]);   // 'z'
+
+// Maps as list elements
+let user_ids = [#{1: 'User1', 2: 'User2'}, #{3: 'User3', 4: 'User4'}];
+output(user_ids[0][1]);       // 'User1'
+output(user_ids[1][4]);       // 'User4'
+
+// The value type is inferred from the map
+let scores = #{'math': 95, 'english': 88};
+let math_score = scores['math'];
+output(math_score + 5)        // 100

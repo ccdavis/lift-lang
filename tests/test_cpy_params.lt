@@ -1,37 +1,64 @@
-// Test 'cpy' parameters - pass by value, mutable inside function
+// Function parameters are immutable unless declared `cpy`, which makes
+// the parameter binding mutable inside the function (a copy for scalars
+// and strings). The caller's variable is never affected.
 
-// Function with cpy parameter can modify it internally
+// A cpy parameter can be assigned
 function increment(cpy x: Int): Int {
-    x := x + 1;    // OK: x is mutable (copy parameter)
+    x := x + 1;
     x
 };
-
 let original = 5;
 let result = increment(x: original);
-output(original);  // Should output: 5 (unchanged)
-output(result);    // Should output: 6
+output(original);    // 5 (unchanged)
+output(result);      // 6
 
-// Multiple parameters: some immutable, some cpy
+// Mixed parameters: only the cpy one may be assigned
 function process(base: Int, cpy accumulator: Int, multiplier: Int): Int {
-    // base := base + 1;       // Would error: base is immutable
-    accumulator := accumulator + base;  // OK: accumulator is cpy
-    // multiplier := 2;        // Would error: multiplier is immutable
+    // base := base + 1;      // would fail: base is immutable
+    accumulator := accumulator + base;
+    // multiplier := 2;       // would fail: multiplier is immutable
     accumulator * multiplier
 };
-
 let x = 10;
 let y = 20;
 let z = 3;
-let final_result = process(base: x, accumulator: y, multiplier: z);
-output(final_result);  // Should output: (20 + 10) * 3 = 90
+output(process(base: x, accumulator: y, multiplier: z));   // (20 + 10) * 3 = 90
 
-// String example
+// Several assignments to the same cpy parameter
+function sum_and_pad(cpy total: Int, amount: Int): Int {
+    total := total + amount;
+    total := total + 100;
+    total
+};
+output(sum_and_pad(total: 0, amount: 50));   // 150
+
+// cpy with a Str
 function modify_message(cpy msg: Str): Str {
     msg := msg + ' World';
     msg
 };
-
 let greeting = 'Hello';
 let modified = modify_message(msg: greeting);
-output(greeting);   // Should output: 'Hello' (unchanged)
-output(modified)    // Should output: 'Hello World'
+output(greeting);    // 'Hello' (unchanged)
+output(modified);    // 'Hello World'
+
+// A List parameter without cpy is read-only but fully usable
+function get_length(numbers: List of Int): Int {
+    // numbers := [1, 2, 3];   // would fail: numbers is immutable
+    len(numbers)
+};
+output(get_length(numbers: [10, 20, 30]));   // 3
+
+// A cpy accumulator threaded through recursion
+function factorial_helper(n: Int, cpy acc: Int): Int {
+    if n <= 1 {
+        acc
+    } else {
+        acc := acc * n;
+        factorial_helper(n: n - 1, acc: acc)
+    }
+};
+function factorial(n: Int): Int {
+    factorial_helper(n: n, acc: 1)
+};
+output(factorial(n: 5))    // 120

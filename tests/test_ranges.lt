@@ -1,30 +1,36 @@
 {
-// Test range literals
+// Range literals
 let r1 = 1..10;
 let r2 = 0..100;
 let r3 = -5..5;
+output('Range 1:', r1);         // 1..10
+output('Range 2:', r2);         // 0..100
+output('Range 3:', r3);         // -5..5
 
-output('Range 1:', r1);
-output('Range 2:', r2);
-output('Range 3:', r3);
-
-// Test range with variables - TODO: fix type inference for this case
-// let start = 10;
-// let end = 20;
-// let r4 = start..end;
-// output('Range 4:', r4);
-
-// Test range type in type definitions
-type ValidScore = Range;
-type Age = Int;
-let myAge: Age = 25;
-output('Age:', myAge);
-
-// Test range expressions in larger expressions
+// Ranges built from variables and expressions
+let start = 10;
+let end = 20;
+let r4 = start..end;
+output('Range 4:', r4);         // 10..20
 let r5 = (1 + 2)..(10 - 3);
-output('Range 5:', r5);
-
-// Test negative ranges
+output('Range 5:', r5);         // 3..7
 let r6 = -10..-1;
-output('Range 6:', r6)
+output('Range 6:', r6);         // -10..-1
+
+// Range is a nameable type: annotated, mutable and aliased variables
+let r: Range = 1..10;
+output('Typed:', r);            // 1..10
+let var rr: Range = 0..1;
+rr := 5..6;
+output('Reassigned:', rr);      // 5..6
+type Span = Range;
+let sp: Span = 2..4;
+output('Alias:', sp);           // 2..4
+let copy: Range = r;
+output('Copy:', copy);          // 1..10
+
+// Ranges inside a list
+let rs = [1..2, 3..4];
+output('List:', rs);            // [1..2,3..4]
+output('Element:', rs[1])       // 3..4
 }
