@@ -135,15 +135,18 @@ pub unsafe extern "C" fn lift_struct_release(s: *mut LiftStruct) {
     if s.is_null() {
         return;
     }
-    (*s).refcount -= 1;
-    if (*s).refcount <= 0 {
-        // Release heap-typed fields before dropping the struct
-        for field in (*s).fields.values() {
-            if is_heap_type_tag(field.type_tag) {
-                release_heap_value(field.value, field.type_tag);
+    match (*s).refcount {
+        1 => {
+            // Release heap-typed fields before dropping the struct
+            for field in (*s).fields.values() {
+                if is_heap_type_tag(field.type_tag) {
+                    release_heap_value(field.value, field.type_tag);
+                }
             }
+            let _ = Box::from_raw(s);
         }
-        let _ = Box::from_raw(s);
+        n if n > 1 => (*s).refcount = n - 1,
+        _ => super::runtime_error(super::REFCOUNT_UNDERFLOW),
     }
 }
 

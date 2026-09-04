@@ -66,7 +66,7 @@ fn test_parse_numbers() {
 fn test_parse_strings() {
     let parser = grammar::LiteralDataParser::new();
     let src = "'abc'";
-    let should_be = LiteralData::Str("'abc'".to_string().into());
+    let should_be = LiteralData::Str("abc".to_string().into());
     let got = match parser.parse(src) {
         Ok(s) => s,
         Err(e) => {
@@ -319,7 +319,7 @@ fn test_interpreter_string_operations() {
     let result = ast.interpret(&mut symbols, 0).unwrap();
     assert_eq!(
         result,
-        Expr::literal(LiteralData::Str("'Hello World'".into()))
+        Expr::literal(LiteralData::Str("Hello World".into()))
     );
 }
 
@@ -582,7 +582,7 @@ fn test_interpreter_else_if() {
     let mut ast = parser.parse(program).unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::literal(LiteralData::Str("'C'".into())));
+    assert_eq!(result, Expr::literal(LiteralData::Str("C".into())));
 
     // Test multiple else if conditions
     let program = "{
@@ -600,7 +600,7 @@ fn test_interpreter_else_if() {
     let mut ast = parser.parse(program).unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::literal(LiteralData::Str("'exact'".into())));
+    assert_eq!(result, Expr::literal(LiteralData::Str("exact".into())));
 }
 
 #[test]
@@ -643,10 +643,7 @@ fn test_interpreter_nested_if_else() {
     let mut ast = parser.parse(program).unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(
-        result,
-        Expr::literal(LiteralData::Str("'both true'".into()))
-    );
+    assert_eq!(result, Expr::literal(LiteralData::Str("both true".into())));
 }
 
 #[test]
@@ -795,8 +792,8 @@ fn test_list_literals() {
     match result {
         Expr::RuntimeList { data, .. } => {
             assert_eq!(data.len(), 2);
-            assert_eq!(data[0], Expr::literal(LiteralData::Str("'hello'".into())));
-            assert_eq!(data[1], Expr::literal(LiteralData::Str("'world'".into())));
+            assert_eq!(data[0], Expr::literal(LiteralData::Str("hello".into())));
+            assert_eq!(data[1], Expr::literal(LiteralData::Str("world".into())));
         }
         _ => panic!("Expected RuntimeList, got {:?}", result),
     }
@@ -849,15 +846,15 @@ fn test_map_literals() {
             assert_eq!(data.len(), 3);
             assert_eq!(
                 data.get(&KeyData::Int(1)),
-                Some(&Expr::literal(LiteralData::Str("'one'".into())))
+                Some(&Expr::literal(LiteralData::Str("one".into())))
             );
             assert_eq!(
                 data.get(&KeyData::Int(2)),
-                Some(&Expr::literal(LiteralData::Str("'two'".into())))
+                Some(&Expr::literal(LiteralData::Str("two".into())))
             );
             assert_eq!(
                 data.get(&KeyData::Int(3)),
-                Some(&Expr::literal(LiteralData::Str("'three'".into())))
+                Some(&Expr::literal(LiteralData::Str("three".into())))
             );
         }
         _ => panic!("Expected RuntimeMap, got {:?}", result),
@@ -871,11 +868,11 @@ fn test_map_literals() {
         Expr::RuntimeMap { data, .. } => {
             assert_eq!(data.len(), 2);
             assert_eq!(
-                data.get(&KeyData::Str("'hello'".into())),
+                data.get(&KeyData::Str("hello".into())),
                 Some(&Expr::literal(LiteralData::Int(1)))
             );
             assert_eq!(
-                data.get(&KeyData::Str("'world'".into())),
+                data.get(&KeyData::Str("world".into())),
                 Some(&Expr::literal(LiteralData::Int(2)))
             );
         }
@@ -891,11 +888,11 @@ fn test_map_literals() {
             assert_eq!(data.len(), 2);
             assert_eq!(
                 data.get(&KeyData::Bool(true)),
-                Some(&Expr::literal(LiteralData::Str("'yes'".into())))
+                Some(&Expr::literal(LiteralData::Str("yes".into())))
             );
             assert_eq!(
                 data.get(&KeyData::Bool(false)),
-                Some(&Expr::literal(LiteralData::Str("'no'".into())))
+                Some(&Expr::literal(LiteralData::Str("no".into())))
             );
         }
         _ => panic!("Expected RuntimeMap, got {:?}", result),
@@ -961,7 +958,7 @@ fn test_nested_collections() {
                     assert_eq!(map.len(), 1);
                     assert_eq!(
                         map.get(&KeyData::Int(1)),
-                        Some(&Expr::literal(LiteralData::Str("'one'".into())))
+                        Some(&Expr::literal(LiteralData::Str("one".into())))
                     );
                 }
                 _ => panic!("Expected RuntimeMap in list"),
@@ -979,12 +976,12 @@ fn test_nested_collections() {
     match result {
         Expr::RuntimeMap { data, .. } => {
             assert_eq!(data.len(), 2);
-            match data.get(&KeyData::Str("'a'".into())) {
+            match data.get(&KeyData::Str("a".into())) {
                 Some(Expr::RuntimeMap { data: inner, .. }) => {
                     assert_eq!(inner.len(), 1);
                     assert_eq!(
                         inner.get(&KeyData::Int(1)),
-                        Some(&Expr::literal(LiteralData::Str("'one'".into())))
+                        Some(&Expr::literal(LiteralData::Str("one".into())))
                     );
                 }
                 _ => panic!("Expected nested RuntimeMap"),
@@ -1022,7 +1019,7 @@ fn test_collections_in_variables() {
             assert_eq!(data.len(), 2);
             assert_eq!(
                 data.get(&KeyData::Int(1)),
-                Some(&Expr::literal(LiteralData::Str("'one'".into())))
+                Some(&Expr::literal(LiteralData::Str("one".into())))
             );
         }
         _ => panic!("Expected RuntimeMap, got {:?}", result),
@@ -1063,7 +1060,7 @@ fn test_define_type() {
     let mut symbols2 = SymbolTable::new();
     assert!(ast2.prepare(&mut symbols2).is_ok());
     let result2 = ast2.interpret(&mut symbols2, 0).unwrap();
-    assert_eq!(result2, Expr::literal(LiteralData::Str("'Hi!'".into())));
+    assert_eq!(result2, Expr::literal(LiteralData::Str("Hi!".into())));
 }
 
 #[test]
@@ -1347,7 +1344,7 @@ fn test_list_indexing() {
     let mut ast = parser.parse("['hello', 'world', 'lift'][1]").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::literal(LiteralData::Str("'world'".into())));
+    assert_eq!(result, Expr::literal(LiteralData::Str("world".into())));
 
     // Test nested list indexing
     let mut ast = parser.parse("[[1, 2], [3, 4]][0][1]").unwrap();
@@ -1427,7 +1424,7 @@ fn test_map_indexing() {
         .unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::literal(LiteralData::Str("'two'".into())));
+    assert_eq!(result, Expr::literal(LiteralData::Str("two".into())));
 
     // Test map indexing with string keys
     let mut ast = parser.parse("#{'a': 10, 'b': 20, 'c': 30}['b']").unwrap();
@@ -1439,7 +1436,7 @@ fn test_map_indexing() {
     let mut ast = parser.parse("#{true: 'yes', false: 'no'}[false]").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::literal(LiteralData::Str("'no'".into())));
+    assert_eq!(result, Expr::literal(LiteralData::Str("no".into())));
 
     // Test map indexing with variable
     let program = grammar::ProgramParser::new();
@@ -1506,7 +1503,7 @@ fn test_map_indexing_runtime_errors() {
     assert!(result
         .unwrap_err()
         .to_string()
-        .contains("Key Int(3) not found in map"));
+        .contains("Key 3 not found in map"));
 
     // Test float key runtime error
     let program = grammar::ProgramParser::new();

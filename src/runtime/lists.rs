@@ -1,10 +1,20 @@
-// LiftList — runtime representation of Lift lists, plus the methods exposed
-// to compiled code (first/last/contains/slice/reverse/join/is_empty).
+//! LiftList — runtime representation of Lift lists, plus the methods exposed
+//! to compiled code (first/last/contains/slice/reverse/join/is_empty) and
+//! structural equality.
+//!
+//! # Safety
+//! See the module-level contract in `runtime/mod.rs`: every `LiftList`
+//! pointer must be null or live, and heap-typed elements must be live values
+//! of the list's element type.
+#![warn(unsafe_op_in_unsafe_fn)]
 
 use std::os::raw::c_char;
 
-use super::strings::{alloc_rc_string, lift_str_eq};
-use super::{is_heap_type_tag, release_heap_value, retain_heap_value, TYPE_FLT, TYPE_STR};
+use super::strings::{alloc_from_parts, str_view};
+use super::{
+    checked_range, is_heap_type_tag, release_heap_value, retain_heap_value, runtime_error,
+    values_equal, REFCOUNT_UNDERFLOW, TYPE_STR,
+};
 
 /// Runtime representation of a list.
 #[repr(C)]
@@ -14,269 +24,319 @@ pub struct LiftList {
     pub elem_type: i8, // Type tag for elements (TYPE_INT, TYPE_STR, etc.)
 }
 
+/// Move `elements` into a fresh list with refcount 1 and return it.
+pub(crate) fn new_list(elements: Vec<i64>, elem_type: i8) -> *mut LiftList {
+    Box::into_raw(Box::new(LiftList {
+        refcount: 1,
+        elements,
+        elem_type,
+    }))
+}
+
+/// Borrow a list; null is an internal error.
+///
+/// # Safety
+/// `list` must be null or a live list that outlives the returned reference.
+unsafe fn list_ref<'a>(list: *const LiftList) -> &'a LiftList {
+    if list.is_null() {
+        runtime_error("internal error: null list");
+    }
+    // SAFETY: non-null live list (contract).
+    unsafe { &*list }
+}
+
+/// Copy `elements` into a new list, retaining heap elements so the new list
+/// owns a reference to each.
+///
+/// # Safety
+/// Heap elements must be live values of type `elem_type`.
+unsafe fn new_list_sharing(elements: Vec<i64>, elem_type: i8) -> *mut LiftList {
+    if is_heap_type_tag(elem_type) {
+        for &val in &elements {
+            // SAFETY: live element (contract).
+            unsafe { retain_heap_value(val, elem_type) };
+        }
+    }
+    new_list(elements, elem_type)
+}
+
 /// Create a new list with given capacity and element type.
+///
+/// # Safety
+/// Always safe to call.
 #[no_mangle]
 pub unsafe extern "C" fn lift_list_new(capacity: i64, elem_type: i8) -> *mut LiftList {
     let cap = capacity.max(0) as usize;
-    let list = Box::new(LiftList {
-        refcount: 1,
-        elements: Vec::with_capacity(cap),
-        elem_type,
-    });
-    Box::into_raw(list)
+    new_list(Vec::with_capacity(cap), elem_type)
 }
 
-/// Set an element in the list at given index.
+/// Store `value` at `index`. Codegen fills list literals in order, so
+/// `index == len` appends; `index < len` overwrites (releasing a heap element
+/// that was there); anything else is an internal error.
+///
+/// # Safety
+/// `list` must be a live list; a heap `value` must be a live element whose
+/// reference the list takes over.
 #[no_mangle]
 pub unsafe extern "C" fn lift_list_set(list: *mut LiftList, index: i64, value: i64) {
-    if list.is_null() || index < 0 {
-        return;
+    if list.is_null() {
+        runtime_error("internal error: null list");
     }
-    let list_ref = &mut *list;
-    let idx = index as usize;
-    // Resize if needed
-    if idx >= list_ref.elements.len() {
-        list_ref.elements.resize(idx + 1, 0);
+    // SAFETY: non-null live list (contract).
+    let list_ref = unsafe { &mut *list };
+    let len = list_ref.elements.len();
+    match usize::try_from(index) {
+        Ok(idx) if idx == len => list_ref.elements.push(value),
+        Ok(idx) if idx < len => {
+            let old = std::mem::replace(&mut list_ref.elements[idx], value);
+            if is_heap_type_tag(list_ref.elem_type) {
+                // SAFETY: the overwritten element was a live value owned by the list.
+                unsafe { release_heap_value(old, list_ref.elem_type) };
+            }
+        }
+        _ => runtime_error(&format!(
+            "internal error: list index {index} out of sequence for list of length {len}"
+        )),
     }
-    list_ref.elements[idx] = value;
 }
 
-/// Get an element from the list at given index.
+/// The element at `index`, retained so the caller owns a reference. An index
+/// outside `0..len` is a runtime error.
+///
+/// # Safety
+/// `list` must be a live list.
 #[no_mangle]
 pub unsafe extern "C" fn lift_list_get(list: *const LiftList, index: i64) -> i64 {
-    if list.is_null() || index < 0 {
-        return 0;
+    // SAFETY: live list (contract).
+    let list_ref = unsafe { list_ref(list) };
+    let val = match usize::try_from(index)
+        .ok()
+        .and_then(|idx| list_ref.elements.get(idx))
+    {
+        Some(&val) => val,
+        None => runtime_error(&format!(
+            "Index {} out of bounds for list of length {}",
+            index,
+            list_ref.elements.len()
+        )),
+    };
+    if is_heap_type_tag(list_ref.elem_type) {
+        // SAFETY: live element (contract).
+        unsafe { retain_heap_value(val, list_ref.elem_type) };
     }
-    let list_ref = &*list;
-    let idx = index as usize;
-    if idx < list_ref.elements.len() {
-        let val = list_ref.elements[idx];
-        // Retain heap elements so the caller owns a reference
-        if is_heap_type_tag(list_ref.elem_type) {
-            retain_heap_value(val, list_ref.elem_type);
-        }
-        val
-    } else {
-        0
-    }
+    val
 }
 
+/// Number of elements.
+///
+/// # Safety
+/// `list` must be a live list.
 #[no_mangle]
 pub unsafe extern "C" fn lift_list_len(list: *const LiftList) -> i64 {
-    if list.is_null() {
-        return 0;
-    }
-    let list_ref = &*list;
-    list_ref.elements.len() as i64
+    // SAFETY: live list (contract).
+    unsafe { list_ref(list) }.elements.len() as i64
 }
 
+/// Alias of [`lift_list_release`].
+///
+/// # Safety
+/// As for `lift_list_release`.
 #[no_mangle]
 pub unsafe extern "C" fn lift_list_free(list: *mut LiftList) {
-    lift_list_release(list);
+    // SAFETY: forwarded contract.
+    unsafe { lift_list_release(list) }
 }
 
+/// Increment the refcount (no-op for null).
+///
+/// # Safety
+/// `list` must be null or a live list.
 #[no_mangle]
 pub unsafe extern "C" fn lift_list_retain(list: *mut LiftList) {
     if list.is_null() {
         return;
     }
-    (*list).refcount += 1;
+    // SAFETY: non-null live list (contract).
+    unsafe { (*list).refcount += 1 };
 }
 
+/// Decrement the refcount, releasing the elements and freeing the list when
+/// it reaches zero (no-op for null). A count already at zero or below is an
+/// internal error.
+///
+/// # Safety
+/// `list` must be null or a live list; after the final release it must not
+/// be used again.
 #[no_mangle]
 pub unsafe extern "C" fn lift_list_release(list: *mut LiftList) {
     if list.is_null() {
         return;
     }
-    (*list).refcount -= 1;
-    if (*list).refcount <= 0 {
-        // Release heap-typed elements before dropping the list
-        if is_heap_type_tag((*list).elem_type) {
-            let elem_type = (*list).elem_type;
-            for &val in &(*list).elements {
-                release_heap_value(val, elem_type);
+    // SAFETY: non-null live list (contract).
+    unsafe {
+        match (*list).refcount {
+            1 => {
+                let owned = Box::from_raw(list);
+                if is_heap_type_tag(owned.elem_type) {
+                    for &val in &owned.elements {
+                        release_heap_value(val, owned.elem_type);
+                    }
+                }
             }
+            n if n > 1 => (*list).refcount = n - 1,
+            _ => runtime_error(REFCOUNT_UNDERFLOW),
         }
-        let _ = Box::from_raw(list);
     }
 }
 
 // ----- List methods ----------------------------------------------------------
 
+/// First element (retained). Empty list is a runtime error.
+///
+/// # Safety
+/// `list` must be a live list.
 #[no_mangle]
 pub unsafe extern "C" fn lift_list_first(list: *const LiftList) -> i64 {
-    if list.is_null() {
-        return 0;
-    }
-    let list_ref = &*list;
-    if list_ref.elements.is_empty() {
-        super::runtime_error("first() called on empty list");
-    }
-    let val = list_ref.elements[0];
-    // Retain heap elements so the caller owns a reference
+    // SAFETY: live list (contract).
+    let list_ref = unsafe { list_ref(list) };
+    let val = match list_ref.elements.first() {
+        Some(&val) => val,
+        None => runtime_error("first() called on empty list"),
+    };
     if is_heap_type_tag(list_ref.elem_type) {
-        retain_heap_value(val, list_ref.elem_type);
+        // SAFETY: live element (contract).
+        unsafe { retain_heap_value(val, list_ref.elem_type) };
     }
     val
 }
 
+/// Last element (retained). Empty list is a runtime error.
+///
+/// # Safety
+/// `list` must be a live list.
 #[no_mangle]
 pub unsafe extern "C" fn lift_list_last(list: *const LiftList) -> i64 {
-    if list.is_null() {
-        return 0;
-    }
-    let list_ref = &*list;
-    if list_ref.elements.is_empty() {
-        super::runtime_error("last() called on empty list");
-    }
-    let val = list_ref.elements[list_ref.elements.len() - 1];
-    // Retain heap elements so the caller owns a reference
+    // SAFETY: live list (contract).
+    let list_ref = unsafe { list_ref(list) };
+    let val = match list_ref.elements.last() {
+        Some(&val) => val,
+        None => runtime_error("last() called on empty list"),
+    };
     if is_heap_type_tag(list_ref.elem_type) {
-        retain_heap_value(val, list_ref.elem_type);
+        // SAFETY: live element (contract).
+        unsafe { retain_heap_value(val, list_ref.elem_type) };
     }
     val
 }
 
+/// Whether the list contains `item`, by structural equality (floats with
+/// IEEE `==`, strings by content, nested collections element-wise).
+///
+/// # Safety
+/// `list` must be a live list and `item` a value of its element type.
 #[no_mangle]
 pub unsafe extern "C" fn lift_list_contains(list: *const LiftList, item: i64) -> i8 {
-    if list.is_null() {
-        return 0;
-    }
-    let list_ref = &*list;
-    // For strings, compare content not pointer addresses
-    if list_ref.elem_type == TYPE_STR {
-        let needle_ptr = item as *const c_char;
-        if needle_ptr.is_null() {
-            return 0;
-        }
-        for &elem in &list_ref.elements {
-            if lift_str_eq(elem as *const c_char, needle_ptr) != 0 {
-                return 1;
-            }
-        }
-        0
-    } else if list_ref.elem_type == TYPE_FLT {
-        // For floats, compare bit patterns (i64 values are bitcast f64)
-        if list_ref.elements.contains(&item) {
-            1
-        } else {
-            0
-        }
-    } else {
-        // For Int, Bool, and pointer types (List, Map, etc.), direct comparison
-        if list_ref.elements.contains(&item) {
-            1
-        } else {
-            0
-        }
-    }
+    // SAFETY: live list and element (contract).
+    let list_ref = unsafe { list_ref(list) };
+    let tag = list_ref.elem_type;
+    let found = list_ref
+        .elements
+        .iter()
+        // SAFETY: live elements of type `tag` (contract).
+        .any(|&elem| unsafe { values_equal(elem, tag, item, tag) });
+    i8::from(found)
 }
 
+/// Elements `start..end` as a new list. Indices must satisfy
+/// `0 <= start <= end <= len`; anything else is a runtime error.
+///
+/// # Safety
+/// `list` must be a live list.
 #[no_mangle]
 pub unsafe extern "C" fn lift_list_slice(
     list: *const LiftList,
     start: i64,
     end: i64,
 ) -> *mut LiftList {
-    if list.is_null() {
-        return std::ptr::null_mut();
-    }
-    let list_ref = &*list;
-    let start_idx = start.max(0) as usize;
-    let end_idx = end.min(list_ref.elements.len() as i64) as usize;
-
-    let sliced: Vec<i64> = if start_idx <= end_idx {
-        list_ref.elements[start_idx..end_idx].to_vec()
-    } else {
-        Vec::new()
+    // SAFETY: live list (contract).
+    let list_ref = unsafe { list_ref(list) };
+    let (start, end) = match checked_range("slice", start, end, list_ref.elements.len()) {
+        Ok(range) => range,
+        Err(msg) => runtime_error(&msg),
     };
-
-    // Retain heap-typed elements so the new list owns references
-    if is_heap_type_tag(list_ref.elem_type) {
-        for &val in &sliced {
-            retain_heap_value(val, list_ref.elem_type);
-        }
-    }
-
-    let new_list = Box::new(LiftList {
-        refcount: 1,
-        elements: sliced,
-        elem_type: list_ref.elem_type,
-    });
-    Box::into_raw(new_list)
+    // SAFETY: live elements (contract).
+    unsafe { new_list_sharing(list_ref.elements[start..end].to_vec(), list_ref.elem_type) }
 }
 
+/// The elements in reverse order as a new list.
+///
+/// # Safety
+/// `list` must be a live list.
 #[no_mangle]
 pub unsafe extern "C" fn lift_list_reverse(list: *const LiftList) -> *mut LiftList {
-    if list.is_null() {
-        return std::ptr::null_mut();
-    }
-    let list_ref = &*list;
+    // SAFETY: live list (contract).
+    let list_ref = unsafe { list_ref(list) };
     let mut reversed = list_ref.elements.clone();
     reversed.reverse();
-
-    // Retain heap-typed elements so the new list owns references
-    if is_heap_type_tag(list_ref.elem_type) {
-        for &val in &reversed {
-            retain_heap_value(val, list_ref.elem_type);
-        }
-    }
-
-    let new_list = Box::new(LiftList {
-        refcount: 1,
-        elements: reversed,
-        elem_type: list_ref.elem_type,
-    });
-    Box::into_raw(new_list)
+    // SAFETY: live elements (contract).
+    unsafe { new_list_sharing(reversed, list_ref.elem_type) }
 }
 
+/// Join a `List of Str` with `separator` into one string. Calling it on a
+/// list of any other type is a runtime error.
+///
+/// # Safety
+/// `list` must be a live list and `separator` a live Lift string.
 #[no_mangle]
 pub unsafe extern "C" fn lift_list_join(
     list: *const LiftList,
     separator: *const c_char,
 ) -> *mut c_char {
-    if list.is_null() || separator.is_null() {
-        return std::ptr::null_mut();
+    // SAFETY: live list and string (contract).
+    let (list_ref, sep) = unsafe { (list_ref(list), str_view(separator)) };
+    if list_ref.elem_type != TYPE_STR {
+        runtime_error("join() can only be called on lists of strings");
     }
-    let list_ref = &*list;
-    let c_sep = std::ffi::CStr::from_ptr(separator);
-    if let Ok(rust_sep) = c_sep.to_str() {
-        let sep_trimmed = rust_sep.trim_matches('\'');
-
-        // Convert i64 elements (which are string pointers) to strings
-        let strings: Vec<String> = list_ref
-            .elements
-            .iter()
-            .map(|&elem| {
-                let str_ptr = elem as *const c_char;
-                if !str_ptr.is_null() {
-                    if let Ok(c_str) = std::ffi::CStr::from_ptr(str_ptr).to_str() {
-                        c_str.trim_matches('\'').to_string()
-                    } else {
-                        String::new()
-                    }
-                } else {
-                    String::new()
-                }
-            })
-            .collect();
-
-        let joined = strings.join(sep_trimmed);
-        let result = format!("'{}'", joined);
-        return alloc_rc_string(&result);
+    let mut parts: Vec<&str> = Vec::with_capacity(list_ref.elements.len() * 2);
+    for (i, &elem) in list_ref.elements.iter().enumerate() {
+        if i > 0 {
+            parts.push(sep);
+        }
+        // SAFETY: elements of a `List of Str` are live Lift strings.
+        parts.push(unsafe { str_view(elem as *const c_char) });
     }
-    std::ptr::null_mut()
+    alloc_from_parts(&parts)
 }
 
+/// Whether the list has no elements.
+///
+/// # Safety
+/// `list` must be a live list.
 #[no_mangle]
 pub unsafe extern "C" fn lift_list_is_empty(list: *const LiftList) -> i8 {
-    if list.is_null() {
-        return 1;
+    // SAFETY: live list (contract).
+    i8::from(unsafe { list_ref(list) }.elements.is_empty())
+}
+
+/// Structural equality: same element type, same length, and every pair of
+/// elements equal under [`values_equal`]. Two nulls are equal.
+///
+/// # Safety
+/// Each argument must be null or a live list.
+#[no_mangle]
+pub unsafe extern "C" fn lift_list_eq(a: *const LiftList, b: *const LiftList) -> i8 {
+    if a.is_null() || b.is_null() {
+        return i8::from(a.is_null() && b.is_null());
     }
-    let list_ref = &*list;
-    if list_ref.elements.is_empty() {
-        1
-    } else {
-        0
-    }
+    // SAFETY: non-null live lists (contract).
+    let (l1, l2) = unsafe { (&*a, &*b) };
+    let equal = l1.elem_type == l2.elem_type
+        && l1.elements.len() == l2.elements.len()
+        && l1
+            .elements
+            .iter()
+            .zip(&l2.elements)
+            // SAFETY: live elements of the shared element type (contract).
+            .all(|(&x, &y)| unsafe { values_equal(x, l1.elem_type, y, l2.elem_type) });
+    i8::from(equal)
 }
