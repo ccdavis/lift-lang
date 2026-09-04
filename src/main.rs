@@ -167,7 +167,7 @@ fn compile_code(code: &str) -> u8 {
     let result = match jit.compile_and_run(&ast, &symbols) {
         Ok(result) => result,
         Err(e) => {
-            eprintln!("Compilation error: {e}");
+            eprintln!("{}", e.display_with_source(code));
             return EXIT_RUNTIME;
         }
     };

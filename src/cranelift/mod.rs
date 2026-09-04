@@ -1,19 +1,18 @@
-// Cranelift JIT compilation for Lift language
-//
-// This module provides native code generation using the Cranelift compiler backend.
-// The code is organized into topical submodules for maintainability.
+//! Cranelift JIT backend: compiles an analysed Lift program to native code.
+//!
+//! `codegen` holds the driver and the per-function context (and documents
+//! the ownership invariant the whole backend follows); the other modules
+//! add `compile_*` methods to that context by topic. `runtime` lists the
+//! runtime functions compiled code calls; `types` holds the small shared
+//! value types.
 
-// Type system and conversions
 mod types;
 
-// Core code generator
 mod codegen;
 pub use codegen::CodeGenerator;
 
-// Runtime function declarations
-mod runtime;
+pub(crate) mod runtime;
 
-// Compilation methods organized by topic
 mod collections;
 mod expressions;
 mod functions;
