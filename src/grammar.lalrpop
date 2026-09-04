@@ -1,4 +1,4 @@
-use crate::syntax::{Operator,DataType,Param,KeywordArg,Expr, Function, LiteralData, KeyData, StructDef};
+use crate::syntax::{Operator,DataType,Param,KeywordArg,Expr, Function, LiteralData, KeyData, StructDef, Span};
 
 grammar;
 
@@ -43,21 +43,21 @@ ExprBlock: Expr = {
 };
 
 ExprType: Expr = {
-    "type" <i:ident> "="  <d:DataType> => Expr::DefineType {type_name: i,definition: d,index: (0,0)}.into(),
-    "type" <i:ident> "=" <n:int> "to"  <m:int> =>  Expr::DefineType {type_name: i,index: (0,0), definition: DataType::Range(Box::new(Expr::Range(n.into(),m.into())))}.into(),
-    "type" <i:ident> "=" <n:str> "to"  <m:str> =>  Expr::DefineType {type_name: i,index: (0,0), definition: DataType::Range(Box::new(Expr::Range(n.into(),m.into())))}.into(),
-    "type" <i:ident> "="  "List" "of" <d:DataType> => Expr::DefineType {type_name: i,definition: DataType::List {element_type: Box::new(d)},index: (0,0)}.into(),
-    "type" <i:ident> "=" "Map" "of" <k:DataType> "to" <v:DataType> => Expr::DefineType {type_name: i,definition: DataType::Map {key_type: Box::new(k), value_type: Box::new(v)},index: (0,0)}.into(),
-    "type" <i:ident> "=" "Set" "of" <d:DataType> => Expr::DefineType { type_name: i, definition: DataType::Set(Box::new(d)), index: (0,0)},
-    "type" <i:ident> "=" "(" <e:CommaSeparated<ident>> ")"=> Expr::DefineType {type_name: i, definition: DataType::Enum(e), index: (0,0)},
-    "type" <i:ident> "=" "struct"  "(" <m:CommaSeparated<Param>> ")" =>Expr::DefineType{type_name: i.clone(),definition: DataType::Struct(Box::new(StructDef{name: i, fields: m})), index: (0,0)},
+    <l:@L> "type" <i:ident> "="  <d:DataType> <r:@R> => Expr::DefineType {type_name: i,definition: d,index: (0,0), span: Span(l, r)}.into(),
+    <l:@L> "type" <i:ident> "=" <n:int> "to"  <m:int> <r:@R> =>  Expr::DefineType {type_name: i,index: (0,0), definition: DataType::Range(Box::new(Expr::Range(n.into(),m.into()))), span: Span(l, r)}.into(),
+    <l:@L> "type" <i:ident> "=" <n:str> "to"  <m:str> <r:@R> =>  Expr::DefineType {type_name: i,index: (0,0), definition: DataType::Range(Box::new(Expr::Range(n.into(),m.into()))), span: Span(l, r)}.into(),
+    <l:@L> "type" <i:ident> "="  "List" "of" <d:DataType> <r:@R> => Expr::DefineType {type_name: i,definition: DataType::List {element_type: Box::new(d)},index: (0,0), span: Span(l, r)}.into(),
+    <l:@L> "type" <i:ident> "=" "Map" "of" <k:DataType> "to" <v:DataType> <r:@R> => Expr::DefineType {type_name: i,definition: DataType::Map {key_type: Box::new(k), value_type: Box::new(v)},index: (0,0), span: Span(l, r)}.into(),
+    <l:@L> "type" <i:ident> "=" "Set" "of" <d:DataType> <r:@R> => Expr::DefineType { type_name: i, definition: DataType::Set(Box::new(d)), index: (0,0), span: Span(l, r)},
+    <l:@L> "type" <i:ident> "=" "(" <e:CommaSeparated<ident>> ")" <r:@R> => Expr::DefineType {type_name: i, definition: DataType::Enum(e), index: (0,0), span: Span(l, r)},
+    <l:@L> "type" <i:ident> "=" "struct"  "(" <m:CommaSeparated<Param>> ")" <r:@R> =>Expr::DefineType{type_name: i.clone(),definition: DataType::Struct(Box::new(StructDef{name: i, fields: m})), index: (0,0), span: Span(l, r)},
 };
 
 ExprLet: Expr= {
-    "let" <n: ident> "=" <r:ProgramPartExpr> => Expr::Let {var_name: n, data_type: DataType::Unsolved, index: (0,0), value: Box::new(r), mutable: false}.into(),
-    "let" <n: ident>":" <d:DataType>  "=" <r:ProgramPartExpr> => Expr::Let {var_name: n, data_type: d, index: (0,0), value: Box::new(r), mutable: false}.into(),
-    "let" "var" <n: ident> "=" <r:ProgramPartExpr> => Expr::Let {var_name: n, data_type: DataType::Unsolved, index: (0,0), value: Box::new(r), mutable: true}.into(),
-    "let" "var" <n: ident>":" <d:DataType>  "=" <r:ProgramPartExpr> => Expr::Let {var_name: n, data_type: d, index: (0,0), value: Box::new(r), mutable: true}.into(),
+    <l:@L> "let" <n: ident> "=" <v:ProgramPartExpr> <rr:@R> => Expr::Let {var_name: n, data_type: DataType::Unsolved, index: (0,0), value: Box::new(v), mutable: false, span: Span(l, rr)}.into(),
+    <l:@L> "let" <n: ident>":" <d:DataType>  "=" <v:ProgramPartExpr> <rr:@R> => Expr::Let {var_name: n, data_type: d, index: (0,0), value: Box::new(v), mutable: false, span: Span(l, rr)}.into(),
+    <l:@L> "let" "var" <n: ident> "=" <v:ProgramPartExpr> <rr:@R> => Expr::Let {var_name: n, data_type: DataType::Unsolved, index: (0,0), value: Box::new(v), mutable: true, span: Span(l, rr)}.into(),
+    <l:@L> "let" "var" <n: ident>":" <d:DataType>  "=" <v:ProgramPartExpr> <rr:@R> => Expr::Let {var_name: n, data_type: d, index: (0,0), value: Box::new(v), mutable: true, span: Span(l, rr)}.into(),
 };
 
 ExprIf: Expr = "if" <cond:ExprLogicOr> <then_block:ExprBlock> <else_part:ElsePart> => {
@@ -83,14 +83,14 @@ ElsePart: Expr = {
 ExprWhile: Expr =  "while" <c:ExprLogicOr> <b:ExprBlock> => Expr::While { cond: Box::new(c), body: Box::new(b)}.into();
 ExprDefineFunction: Expr  = {
     // Regular function: function name(...)
-    "function" <n: ident>  <f:DefFunction> => Expr::DefineFunction {fn_name: n, index: (0,0), value: Box::new(f)}.into(),
+    <l:@L> "function" <n: ident> <ne:@R> <f:DefFunction> => Expr::DefineFunction {fn_name: n, index: (0,0), value: Box::new(f), span: Span(l, ne)}.into(),
     // Method function: function Type.name(...)
-    "function" <t: TypeName> "." <n: ident> <f:MethodDefFunction> => {
+    <l:@L> "function" <t: TypeName> "." <n: ident> <ne:@R> <f:MethodDefFunction> => {
         let mut func_expr = f;
         if let Expr::Lambda { ref mut value, .. } = func_expr {
             value.receiver_type = Some(t.clone());
         }
-        Expr::DefineFunction {fn_name: format!("{}.{}", t, n), index: (0,0), value: Box::new(func_expr)}.into()
+        Expr::DefineFunction {fn_name: format!("{}.{}", t, n), index: (0,0), value: Box::new(func_expr), span: Span(l, ne)}.into()
     },
 };
 ExprLambda: Expr = "Lambda" <f:LambdaFunction> => Expr::Lambda { value: f, environment: 0}.into();
@@ -107,7 +107,7 @@ ExprAssign = {
 
 AssignResult: Expr  = {
     // Simple variable assignment
-    <v:ident> ":=" <p:ProgramPartExpr> => Expr::Assign { name: v.to_string(), value: Box::new(p), index: (0,0)}.into(),
+    <l:@L> <v:ident> ":=" <p:ProgramPartExpr> <r:@R> => Expr::Assign { name: v.to_string(), value: Box::new(p), index: (0,0), span: Span(l, r)}.into(),
     // Field assignment: expr.field := value
     <e:Postfix> "." <field:ident> ":=" <p:ProgramPartExpr> => Expr::FieldAssign {
         expr: Box::new(e),
@@ -197,12 +197,13 @@ Term: Expr = {
 };
 
 Postfix: Expr = {
-    <e:Postfix> "[" <i:ProgramPartExpr> "]" => Expr::Index { expr: Box::new(e), index: Box::new(i) },
-    <e:Postfix> "." <method:ident> "(" <args:CommaSeparated<KeywordArg>> ")" => Expr::MethodCall {
+    <l:@L> <e:Postfix> "[" <i:ProgramPartExpr> "]" <r:@R> => Expr::Index { expr: Box::new(e), index: Box::new(i), span: Span(l, r) },
+    <l:@L> <e:Postfix> "." <method:ident> "(" <args:CommaSeparated<KeywordArg>> ")" <r:@R> => Expr::MethodCall {
         receiver: Box::new(e),
         method_name: method,
         fn_index: (0, 0),
-        args
+        args,
+        span: Span(l, r)
     },
     <e:Postfix> "." <field:ident> => Expr::FieldAccess {
         expr: Box::new(e),
@@ -229,8 +230,8 @@ Atom: Expr = {
     },
     // Function call or struct literal: name(arg: value, ...)
     // We parse both as Call here; semantic analysis will convert to StructLiteral if name is a type
-    <i:ident> "(" <a:CommaSeparated<KeywordArg>> ")" => Expr::Call{ fn_name:i, args: a, index: (0,0)},
-    <v:ident> => Expr::Variable { name:v.to_string(), index: (0,0)},
+    <l:@L> <i:ident> "(" <a:CommaSeparated<KeywordArg>> ")" <r:@R> => Expr::Call{ fn_name:i, args: a, index: (0,0), span: Span(l, r)},
+    <l:@L> <v:ident> <r:@R> => Expr::Variable { name:v.to_string(), index: (0,0), span: Span(l, r)},
 };
 
 KeywordArg: KeywordArg = {
@@ -249,8 +250,8 @@ MapPair: (KeyData, Expr) = {
 }
 
 Param:  Param = {
-    <p:ident> ":" <t:DataType> => Param { name: p.to_string(), data_type: t, default: None, index: (0,0), copy: false},
-    "cpy" <p:ident> ":" <t:DataType> => Param { name: p.to_string(), data_type: t, default: None, index: (0,0), copy: true},
+    <l:@L> <p:ident> ":" <t:DataType> <r:@R> => Param { name: p.to_string(), data_type: t, default: None, index: (0,0), copy: false, span: Span(l, r)},
+    <l:@L> "cpy" <p:ident> ":" <t:DataType> <r:@R> => Param { name: p.to_string(), data_type: t, default: None, index: (0,0), copy: true, span: Span(l, r)},
 }
 
 pub DataType : DataType = {

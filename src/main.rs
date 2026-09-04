@@ -54,7 +54,7 @@ pub fn repl() {
                             count += 1;
                             if let Err(errors) = ast.prepare(&mut symbols) {
                                 for e in errors {
-                                    eprintln!("{}", &e);
+                                    eprintln!("{}", e.display_with_source(&buffer));
                                 }
                                 println!();
                                 buffer.clear();
@@ -121,7 +121,7 @@ fn interpret_code(code: &str) -> Result<(), Box<dyn error::Error>> {
     let mut symbols = SymbolTable::new();
     if let Err(ref errors) = ast.prepare(&mut symbols) {
         for e in errors {
-            eprintln!("{}", e);
+            eprintln!("{}", e.display_with_source(code));
         }
         std::process::exit(2);
     }
@@ -147,7 +147,7 @@ fn compile_code(code: &str) -> Result<(), Box<dyn error::Error>> {
     let mut symbols = SymbolTable::new();
     if let Err(ref errors) = ast.prepare(&mut symbols) {
         for e in errors {
-            eprintln!("{}", e);
+            eprintln!("{}", e.display_with_source(code));
         }
         std::process::exit(2);
     }

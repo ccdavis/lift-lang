@@ -3,7 +3,7 @@ use crate::syntax::BuiltinMethod;
 use crate::syntax::DataType;
 use crate::syntax::Expr;
 use crate::syntax::LiteralData;
-use crate::syntax::{Function, Param};
+use crate::syntax::{Function, Param, Span};
 use std::collections::HashMap;
 
 const TRACE: bool = false;
@@ -287,6 +287,7 @@ impl SymbolTable {
             default: None,
             index: (0, 0),
             copy: false,
+            span: Span::NONE,
         };
 
         // Create additional parameters
@@ -298,6 +299,7 @@ impl SymbolTable {
                 default: None,
                 index: (0, 0),
                 copy: false,
+                span: Span::NONE,
             });
         }
 
@@ -320,6 +322,7 @@ impl SymbolTable {
             fn_name: full_name.clone(),
             index: (0, 0),
             value: Box::new(lambda),
+            span: Span::NONE,
         };
 
         // Add to global scope (scope 0)
@@ -407,6 +410,72 @@ impl SymbolTable {
 
     pub fn scope_count(&self) -> usize {
         self.0.len()
+    }
+
+    /// Every user-visible symbol across all scopes, as `(name, type)`, for
+    /// language-server completion. Deduplicated by name (first occurrence wins).
+    /// Method symbols (named `Type.method`) are excluded — those are offered via
+    /// member completion after `.`, not as bare identifiers; see
+    /// [`SymbolTable::method_symbols`].
+    ///
+    /// Note this is scope-blind: it returns symbols from *every* scope, not just
+    /// the ones reachable from a given cursor position. Narrowing it would need
+    /// source spans on scopes, which blocks don't carry yet.
+    pub fn all_symbols(&self) -> Vec<(String, DataType)> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for (scope_id, scope) in self.0.iter().enumerate() {
+            // Walk symbols in definition order so the result is deterministic
+            // (`name` is a HashMap keyed by symbol id).
+            for sym_id in 0..scope.data.len() {
+                let Some(name) = scope.name.get(&sym_id) else {
+                    continue;
+                };
+                if name.contains('.') {
+                    continue;
+                }
+                if seen.insert(name.clone()) {
+                    let ty = self
+                        .get_symbol_type(&(scope_id, sym_id))
+                        .unwrap_or(DataType::Unsolved);
+                    out.push((name.clone(), ty));
+                }
+            }
+        }
+        out
+    }
+
+    /// Method symbols across all scopes as `(owning type, method name, type)`.
+    ///
+    /// These are stored under a dotted `Type.method` name. Covers both
+    /// user-defined methods (`function Str.exclaim(): Str { … }`) and the
+    /// built-ins seeded by [`SymbolTable::add_builtins`], so the language server
+    /// can offer everything callable after a `.`. Deduplicated by dotted name.
+    pub fn method_symbols(&self) -> Vec<(String, String, DataType)> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for (scope_id, scope) in self.0.iter().enumerate() {
+            // Walk symbols in definition order so the result is deterministic
+            // (`name` is a HashMap keyed by symbol id).
+            for sym_id in 0..scope.data.len() {
+                let Some(name) = scope.name.get(&sym_id) else {
+                    continue;
+                };
+                let Some((type_name, method_name)) = name.split_once('.') else {
+                    continue;
+                };
+                if type_name.is_empty() || method_name.is_empty() {
+                    continue;
+                }
+                if seen.insert(name.clone()) {
+                    let ty = self
+                        .get_symbol_type(&(scope_id, sym_id))
+                        .unwrap_or(DataType::Unsolved);
+                    out.push((type_name.to_string(), method_name.to_string(), ty));
+                }
+            }
+        }
+        out
     }
 
     pub fn add_symbol(

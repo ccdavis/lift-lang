@@ -83,6 +83,36 @@ cargo run  # Starts REPL
 ### Type Checking
 The type checking step is fully implemented for all expression types, with strict checking suitable for compilation and type inference from literals.
 
+## Installation
+
+```bash
+git clone <repo-url> lift-lang && cd lift-lang
+./install.sh        # binaries + auto-detected editor support
+```
+
+This puts `lift-lang` and `lift-lsp` on your `PATH` and wires up VS Code and
+Neovim. For just the binaries: `cargo install --path .`. Full per-editor
+instructions (incl. Helix/Zed) are in **[INSTALL.md](INSTALL.md)**.
+
+## Editor Support (LSP)
+
+Lift ships a Language Server (`lift-lsp`) that reuses the parser and semantic
+analyzer to provide **live diagnostics** (syntax + type errors, with precise
+source spans) and **completion** (keywords, in-scope symbols, and built-in
+methods after `.`). Because it speaks LSP over stdio, any LSP-capable editor can
+use it.
+
+- **VS Code**: [`editors/vscode/`](editors/vscode/README.md) — a client
+  extension plus a TextMate grammar for highlighting.
+- **Neovim**: [`editors/nvim/`](editors/nvim/README.md) — a drop-in plugin.
+- **Helix / Zed and other tree-sitter editors**:
+  [`tree-sitter-lift/`](tree-sitter-lift/README.md) — the canonical tree-sitter
+  grammar and highlight queries. Point the editor's LSP config at `lift-lsp`.
+
+```bash
+scripts/lsp_smoke.sh   # smoke-test the server over stdio
+```
+
 ## Documentation
 
 - **[Syntax Reference (BNF)](docs/SYNTAX.md)** - Formal syntax specification in Backus-Naur Form

@@ -2,7 +2,7 @@
 // This module handles type checking, symbol table population, and semantic validation
 
 use crate::symboltable::SymbolTable;
-use crate::syntax::DataType;
+use crate::syntax::{DataType, Span};
 
 // Export submodules
 pub mod symbol_processing;
@@ -47,45 +47,108 @@ impl CompileErrorType {
 #[derive(Debug, Clone)]
 pub struct CompileError {
     error_type: CompileErrorType,
-    location: (usize, usize),
+    /// Source byte range `[start, end)` of the offending construct. A zero
+    /// span (`Span::NONE`) means the location is unknown / synthesized.
+    span: Span,
     msg: String,
 }
 
 impl CompileError {
-    pub fn structure(msg: &str, location: (usize, usize)) -> Self {
+    pub fn structure(msg: &str, span: impl Into<Span>) -> Self {
         Self {
             error_type: CompileErrorType::Structure,
-            location,
+            span: span.into(),
             msg: msg.to_string(),
         }
     }
 
-    pub fn name(msg: &str, location: (usize, usize)) -> Self {
+    pub fn name(msg: &str, span: impl Into<Span>) -> Self {
         Self {
             error_type: CompileErrorType::Name,
-            location,
+            span: span.into(),
             msg: msg.to_string(),
         }
     }
 
-    pub fn typecheck(msg: &str, location: (usize, usize)) -> Self {
+    pub fn typecheck(msg: &str, span: impl Into<Span>) -> Self {
         Self {
             error_type: CompileErrorType::TypeCheck,
-            location,
+            span: span.into(),
             msg: msg.to_string(),
         }
     }
+
+    /// Source byte range of the error, for mapping to editor positions.
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
+    /// Use `fallback` as this error's location if it has none of its own.
+    ///
+    /// Most type errors are raised deep inside an expression whose node
+    /// carries no span. As the error propagates out, each enclosing construct
+    /// that does know its location offers it, so the diagnostic lands on the
+    /// statement containing the problem rather than at the start of the file.
+    pub fn or_span(mut self, fallback: Span) -> Self {
+        if self.span.is_none() {
+            self.span = fallback;
+        }
+        self
+    }
+
+    pub fn message(&self) -> &str {
+        &self.msg
+    }
+
+    pub fn kind(&self) -> &CompileErrorType {
+        &self.error_type
+    }
+
+    /// Render for humans, resolving the span to a 1-based line and column
+    /// against the source the error came from.
+    ///
+    /// Prefer this over `Display` anywhere the source text is at hand — the
+    /// `Display` impl has only byte offsets to work with. The language server
+    /// uses [`CompileError::span`] directly to build LSP ranges instead.
+    pub fn display_with_source(&self, src: &str) -> String {
+        let (line, col) = offset_to_line_col(src, self.span.start());
+        format!(
+            "{}: line {line}, col {col}: {}",
+            self.error_type.name(),
+            self.msg
+        )
+    }
+}
+
+/// Convert a byte offset into a 1-based (line, column) pair. Columns count
+/// Unicode scalar values, not bytes.
+pub fn offset_to_line_col(src: &str, offset: usize) -> (usize, usize) {
+    let mut line = 1;
+    let mut col = 1;
+    for (i, ch) in src.char_indices() {
+        if i >= offset {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
 }
 
 impl std::fmt::Display for CompileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (line, column) = self.location;
+        // Raw byte offsets: without the source text there is no line/column to
+        // report. Callers holding the source should use `display_with_source`.
         write!(
             f,
-            "{}: {}, {}: {}",
+            "{}: bytes {}..{}: {}",
             &self.error_type.name(),
-            line,
-            column,
+            self.span.start(),
+            self.span.end(),
             self.msg
         )
     }
@@ -224,9 +287,59 @@ pub(crate) fn types_compatible(t1: &DataType, t2: &DataType) -> bool {
             },
         ) => {
             p1.len() == p2.len()
-                && p1.iter().zip(p2.iter()).all(|(a, b)| types_compatible(a, b))
+                && p1
+                    .iter()
+                    .zip(p2.iter())
+                    .all(|(a, b)| types_compatible(a, b))
                 && types_compatible(r1, r2)
         }
         _ => false,
+    }
+}
+
+/// Like [`types_compatible`], but resolves `TypeRef` aliases — including ones
+/// nested inside list and map types — before comparing.
+///
+/// Use this when either side may be a user-defined type alias; use the plain
+/// `types_compatible` when both sides are already resolved.
+pub(crate) fn types_compatible_with_resolution(
+    t1: &DataType,
+    t2: &DataType,
+    symbols: &SymbolTable,
+    scope: usize,
+) -> Result<bool, CompileError> {
+    // Resolve TypeRefs first
+    let resolved_t1 = if matches!(t1, DataType::TypeRef(_)) {
+        resolve_type(t1, symbols, scope)?
+    } else {
+        t1.clone()
+    };
+
+    let resolved_t2 = if matches!(t2, DataType::TypeRef(_)) {
+        resolve_type(t2, symbols, scope)?
+    } else {
+        t2.clone()
+    };
+
+    // For complex types, recursively resolve nested TypeRefs
+    match (&resolved_t1, &resolved_t2) {
+        (DataType::List { element_type: e1 }, DataType::List { element_type: e2 }) => {
+            types_compatible_with_resolution(e1, e2, symbols, scope)
+        }
+        (
+            DataType::Map {
+                key_type: k1,
+                value_type: v1,
+            },
+            DataType::Map {
+                key_type: k2,
+                value_type: v2,
+            },
+        ) => {
+            let keys_match = types_compatible_with_resolution(k1, k2, symbols, scope)?;
+            let values_match = types_compatible_with_resolution(v1, v2, symbols, scope)?;
+            Ok(keys_match && values_match)
+        }
+        _ => Ok(types_compatible(&resolved_t1, &resolved_t2)),
     }
 }

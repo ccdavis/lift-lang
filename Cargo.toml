@@ -2,6 +2,9 @@
 name = "lift-lang"
 version = "0.1.0"
 edition = "2021"
+# Keep `cargo run` (no --bin) pointing at the interpreter/JIT binary now that
+# the optional `lift-lsp` binary also exists.
+default-run = "lift-lang"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -16,6 +19,29 @@ cranelift-frontend = "0.123"
 cranelift-codegen = "0.123"
 cranelift-native = "0.123"
 target-lexicon = "0.12"
+
+# --- Language Server (behind the `lsp` feature, on by default) ---
+# In the default feature set so `cargo install --path .` builds the `lift-lsp`
+# binary too. Build a lean interpreter+JIT-only crate with
+# `cargo build --no-default-features`.
+tower-lsp = { version = "0.20", optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std"], optional = true }
+ropey = { version = "1.6", optional = true }
+dashmap = { version = "5.5", optional = true }
+
+[features]
+default = ["lsp"]
+# Pulls in the async runtime + LSP machinery and enables `pub mod lsp` / the
+# `lift-lsp` binary. The language server reuses the parser and semantic
+# analyzer from the library directly. On by default so a plain
+# `cargo install --path .` ships both binaries; opt out with
+# `--no-default-features` for an interpreter/JIT-only build.
+lsp = ["dep:tower-lsp", "dep:tokio", "dep:ropey", "dep:dashmap"]
+
+[[bin]]
+name = "lift-lsp"
+path = "src/bin/lift_lsp.rs"
+required-features = ["lsp"]
 
 [build-dependencies]
 lalrpop = "0.20.0"

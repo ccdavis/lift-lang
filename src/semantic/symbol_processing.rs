@@ -4,7 +4,7 @@
 use super::type_inference::determine_type_with_symbols;
 use super::{resolve_type, CompileError, DEBUG};
 use crate::symboltable::SymbolTable;
-use crate::syntax::{DataType, Expr, Param};
+use crate::syntax::{DataType, Expr, Param, Span};
 
 /// Adds symbols for the current scope and child scopes, and updates the index (scope id, symbol id) on the expr
 pub fn add_symbols(
@@ -26,17 +26,23 @@ pub fn add_symbols(
             // Programs use the current scope (usually 0)
             *environment = _current_scope_id;
 
+            // Errors raised without a location of their own (e.g. a duplicate
+            // definition from the symbol table) are placed at the statement
+            // that triggered them.
+
             // First pass: process all type definitions
             for e in body.iter_mut() {
                 if matches!(e, Expr::DefineType { .. }) {
-                    add_symbols(e, symbols, _current_scope_id)?;
+                    let span = e.span();
+                    add_symbols(e, symbols, _current_scope_id).map_err(|err| err.or_span(span))?;
                 }
             }
 
             // Second pass: process everything else
             for e in body.iter_mut() {
                 if !matches!(e, Expr::DefineType { .. }) {
-                    add_symbols(e, symbols, _current_scope_id)?;
+                    let span = e.span();
+                    add_symbols(e, symbols, _current_scope_id).map_err(|err| err.or_span(span))?;
                 }
             }
         }
@@ -44,6 +50,7 @@ pub fn add_symbols(
             type_name,
             definition,
             index: _,
+            span: _,
         } => {
             let _symbol_id = symbols.add_type(type_name, definition, _current_scope_id)?;
         }
@@ -59,7 +66,8 @@ pub fn add_symbols(
             let new_scope_id = symbols.create_scope(Some(_current_scope_id));
             *environment = new_scope_id;
             for e in body {
-                add_symbols(e, symbols, new_scope_id)?;
+                let span = e.span();
+                add_symbols(e, symbols, new_scope_id).map_err(|err| err.or_span(span))?;
             }
         }
         Expr::BinaryExpr {
@@ -90,7 +98,9 @@ pub fn add_symbols(
             ref fn_name,
             ref mut index,
             ref mut args,
+            span,
         } => {
+            let span = *span;
             // First check if this is actually a struct literal (Type(field: value, ...))
             // rather than a function call
             if let Some(DataType::Struct(_)) = symbols.lookup_type(fn_name, _current_scope_id) {
@@ -131,7 +141,7 @@ pub fn add_symbols(
                     {
                         let new_msg =
                             format!("Error on argument '{}': {}", first_arg.name, err.clone());
-                        return Err(CompileError::structure(&new_msg, (0, 0)));
+                        return Err(CompileError::structure(&new_msg, span));
                     }
 
                     if let Some(arg_type) =
@@ -183,7 +193,7 @@ pub fn add_symbols(
                     if DEBUG {
                         eprintln!("{}", &msg);
                     }
-                    return Err(CompileError::name(&msg, (0, 0)));
+                    return Err(CompileError::name(&msg, span));
                 }
             }
 
@@ -191,7 +201,7 @@ pub fn add_symbols(
             for a in args {
                 if let Err(ref err) = add_symbols(&mut a.value, symbols, _current_scope_id) {
                     let new_msg = format!("Error on argument '{}': {}", a.name, err.clone());
-                    return Err(CompileError::structure(&new_msg, (0, 0)));
+                    return Err(CompileError::structure(&new_msg, span));
                 }
             }
         }
@@ -200,7 +210,9 @@ pub fn add_symbols(
             ref method_name,
             ref mut fn_index,
             ref mut args,
+            span,
         } => {
+            let span = *span;
             // Process the receiver expression
             add_symbols(receiver, symbols, _current_scope_id)?;
 
@@ -220,7 +232,7 @@ pub fn add_symbols(
                         receiver
                     );
                 }
-                CompileError::typecheck("Cannot determine receiver type for method call", (0, 0))
+                CompileError::typecheck("Cannot determine receiver type for method call", span)
             })?;
 
             if DEBUG {
@@ -279,7 +291,7 @@ pub fn add_symbols(
                     _ => {
                         return Err(CompileError::typecheck(
                             &format!("Cannot call methods on type {:?}", resolved_type),
-                            (0, 0),
+                            span,
                         ))
                     }
                 };
@@ -323,7 +335,7 @@ pub fn add_symbols(
                         "Method '{}' not found for type '{}'",
                         method_name, type_display
                     ),
-                    (0, 0),
+                    span,
                 ));
             }
 
@@ -372,6 +384,7 @@ pub fn add_symbols(
                     default: None,
                     index: (0, 0),
                     copy: false, // self is immutable by default
+                    span: Span::NONE,
                 };
 
                 // Add self as a symbol in the function scope
@@ -381,6 +394,7 @@ pub fn add_symbols(
                     value: Box::new(Expr::Unit),
                     index: (0, 0),
                     mutable: false,
+                    span: Span::NONE,
                 };
                 let self_symbol_id = symbols.add_symbol("self", self_expr, new_scope_id)?;
 
@@ -412,6 +426,7 @@ pub fn add_symbols(
                     value: Box::new(Expr::Unit),
                     index: (0, 0),
                     mutable: p.copy, // Only mutable if marked with 'cpy'
+                    span: p.span,
                 };
                 let new_symbol_id = symbols.add_symbol(&p.name, param_expr, new_scope_id)?;
                 p.index = (new_scope_id, new_symbol_id);
@@ -423,6 +438,7 @@ pub fn add_symbols(
             ref fn_name,
             ref mut index,
             ref mut value,
+            ..
         } => {
             // At first just create the symbol table entry for the function and make the value the Unit value...
             let new_symbol_id = symbols.add_symbol(fn_name, Expr::Unit, _current_scope_id)?;
@@ -447,12 +463,13 @@ pub fn add_symbols(
         Expr::Variable {
             ref name,
             ref mut index,
+            span,
         } => {
             if let Some(found_index) = symbols.find_index_reachable_from(name, _current_scope_id) {
                 *index = found_index;
             } else {
                 let msg = format!("use of undeclared or not yet declared variable '{name}'");
-                return Err(CompileError::name(&msg, (0, 0)));
+                return Err(CompileError::name(&msg, *span));
             }
         }
 
@@ -462,6 +479,7 @@ pub fn add_symbols(
             ref mut data_type,
             ref mut index,
             ref mutable,
+            span,
         } => {
             // First, add symbols for the value expression
             add_symbols(value, symbols, _current_scope_id)?;
@@ -484,6 +502,7 @@ pub fn add_symbols(
                 value: value.clone(),
                 index: (0, 0),
                 mutable: *mutable,
+                span: *span,
             };
             let new_symbol_id = symbols.add_symbol(var_name, typed_value, _current_scope_id)?;
             *index = (_current_scope_id, new_symbol_id);
@@ -518,6 +537,7 @@ pub fn add_symbols(
         Expr::Index {
             ref mut expr,
             ref mut index,
+            ..
         } => {
             // Add symbols for both the expression being indexed and the index itself
             add_symbols(expr, symbols, _current_scope_id)?;
@@ -535,6 +555,7 @@ pub fn add_symbols(
             ref name,
             ref mut value,
             ref mut index,
+            span,
         } => {
             // Process the value expression first
             add_symbols(value, symbols, _current_scope_id)?;
@@ -545,7 +566,7 @@ pub fn add_symbols(
             } else {
                 return Err(CompileError::name(
                     &format!("Cannot assign to undeclared variable '{}'", name),
-                    (0, 0),
+                    *span,
                 ));
             }
         }
@@ -568,6 +589,7 @@ pub fn add_symbols(
             if let Expr::Variable {
                 name: _,
                 index: var_index,
+                ..
             } = expr.as_ref()
             {
                 *index = *var_index;

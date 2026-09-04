@@ -23,6 +23,77 @@ use std::error::Error;
 use std::fmt::Debug;
 use std::rc::Rc;
 
+/// A source-code byte range `[start, end)` produced by the LALRPOP lexer's
+/// `@L`/`@R` location markers. Used by the language server to map semantic
+/// errors back to the exact source text.
+///
+/// `PartialEq` is intentionally a no-op (always `true`): `Span` is attached to
+/// `Expr`/`Param` variants that derive `PartialEq`, and that derived equality
+/// feeds type-compatibility checks (e.g. `DataType::Range(Box<Expr>)`, struct
+/// field comparisons). Two structurally identical nodes at different source
+/// positions must still compare equal, so spans never participate in equality.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Span(pub usize, pub usize);
+
+impl Span {
+    /// Sentinel span for synthesized nodes that have no source location.
+    pub const NONE: Span = Span(0, 0);
+
+    pub fn start(&self) -> usize {
+        self.0
+    }
+
+    pub fn end(&self) -> usize {
+        self.1
+    }
+
+    /// Whether two spans cover the same byte range.
+    ///
+    /// Use this, never `==`: `PartialEq` on `Span` is a deliberate no-op (see
+    /// the type docs), so `a == b` is `true` for *any* two spans and will
+    /// silently pass a test meant to check a source location.
+    pub fn same_range(&self, other: &Span) -> bool {
+        self.0 == other.0 && self.1 == other.1
+    }
+
+    /// True for the [`Span::NONE`] sentinel — a node with no source location.
+    pub fn is_none(&self) -> bool {
+        self.same_range(&Span::NONE)
+    }
+}
+
+impl PartialEq for Span {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl From<(usize, usize)> for Span {
+    fn from(t: (usize, usize)) -> Self {
+        Span(t.0, t.1)
+    }
+}
+
+impl Expr {
+    /// The source span this node carries, or [`Span::NONE`] for node kinds the
+    /// grammar records no location for. Enclosing statements use this to give
+    /// a location to errors raised inside span-less sub-expressions (see
+    /// `CompileError::or_span`).
+    pub fn span(&self) -> Span {
+        match self {
+            Expr::Assign { span, .. }
+            | Expr::Variable { span, .. }
+            | Expr::Call { span, .. }
+            | Expr::MethodCall { span, .. }
+            | Expr::DefineFunction { span, .. }
+            | Expr::Let { span, .. }
+            | Expr::DefineType { span, .. }
+            | Expr::Index { span, .. } => *span,
+            _ => Span::NONE,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operator {
     Div,
@@ -48,6 +119,7 @@ pub struct Param {
     pub default: Option<Expr>,
     pub index: (usize, usize),
     pub copy: bool, // true = pass by value (mutable inside function), false = pass by reference (immutable)
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -232,37 +304,76 @@ pub enum BuiltinMethod {
 }
 
 impl BuiltinMethod {
+    /// Every built-in method as `(owning type, method name)`.
+    ///
+    /// The single source of truth for which built-ins exist: `from_name` looks
+    /// up through this table, and the language server offers member completions
+    /// from it. Add a method here and both stay in step.
+    pub const ALL: &'static [(&'static str, &'static str, BuiltinMethod)] = &[
+        // String methods
+        ("Str", "upper", BuiltinMethod::StrUpper),
+        ("Str", "lower", BuiltinMethod::StrLower),
+        ("Str", "substring", BuiltinMethod::StrSubstring),
+        ("Str", "contains", BuiltinMethod::StrContains),
+        ("Str", "trim", BuiltinMethod::StrTrim),
+        ("Str", "split", BuiltinMethod::StrSplit),
+        ("Str", "replace", BuiltinMethod::StrReplace),
+        ("Str", "starts_with", BuiltinMethod::StrStartsWith),
+        ("Str", "ends_with", BuiltinMethod::StrEndsWith),
+        ("Str", "is_empty", BuiltinMethod::StrIsEmpty),
+        // List methods
+        ("List", "first", BuiltinMethod::ListFirst),
+        ("List", "last", BuiltinMethod::ListLast),
+        ("List", "contains", BuiltinMethod::ListContains),
+        ("List", "slice", BuiltinMethod::ListSlice),
+        ("List", "reverse", BuiltinMethod::ListReverse),
+        ("List", "join", BuiltinMethod::ListJoin),
+        ("List", "is_empty", BuiltinMethod::ListIsEmpty),
+        // Map methods
+        ("Map", "keys", BuiltinMethod::MapKeys),
+        ("Map", "values", BuiltinMethod::MapValues),
+        ("Map", "contains_key", BuiltinMethod::MapContainsKey),
+        ("Map", "is_empty", BuiltinMethod::MapIsEmpty),
+    ];
+
     /// Create a BuiltinMethod from type and method names
     pub fn from_name(type_name: &str, method_name: &str) -> Option<Self> {
-        match (type_name, method_name) {
-            // String methods
-            ("Str", "upper") => Some(BuiltinMethod::StrUpper),
-            ("Str", "lower") => Some(BuiltinMethod::StrLower),
-            ("Str", "substring") => Some(BuiltinMethod::StrSubstring),
-            ("Str", "contains") => Some(BuiltinMethod::StrContains),
-            ("Str", "trim") => Some(BuiltinMethod::StrTrim),
-            ("Str", "split") => Some(BuiltinMethod::StrSplit),
-            ("Str", "replace") => Some(BuiltinMethod::StrReplace),
-            ("Str", "starts_with") => Some(BuiltinMethod::StrStartsWith),
-            ("Str", "ends_with") => Some(BuiltinMethod::StrEndsWith),
-            ("Str", "is_empty") => Some(BuiltinMethod::StrIsEmpty),
+        Self::ALL
+            .iter()
+            .find(|(t, m, _)| *t == type_name && *m == method_name)
+            .map(|(_, _, method)| method.clone())
+    }
 
-            // List methods
-            ("List", "first") => Some(BuiltinMethod::ListFirst),
-            ("List", "last") => Some(BuiltinMethod::ListLast),
-            ("List", "contains") => Some(BuiltinMethod::ListContains),
-            ("List", "slice") => Some(BuiltinMethod::ListSlice),
-            ("List", "reverse") => Some(BuiltinMethod::ListReverse),
-            ("List", "join") => Some(BuiltinMethod::ListJoin),
-            ("List", "is_empty") => Some(BuiltinMethod::ListIsEmpty),
-
-            // Map methods
-            ("Map", "keys") => Some(BuiltinMethod::MapKeys),
-            ("Map", "values") => Some(BuiltinMethod::MapValues),
-            ("Map", "contains_key") => Some(BuiltinMethod::MapContainsKey),
-            ("Map", "is_empty") => Some(BuiltinMethod::MapIsEmpty),
-
-            _ => None,
+    /// The `(owning type, method name)` this variant is registered under in
+    /// [`BuiltinMethod::ALL`].
+    ///
+    /// The match is exhaustive on purpose: adding a variant to the enum without
+    /// adding it to `ALL` fails to compile here, which is what keeps the table
+    /// honest. See the `builtin_table_is_complete` test.
+    #[cfg(test)]
+    fn registered_name(&self) -> (&'static str, &'static str) {
+        match self {
+            BuiltinMethod::StrUpper => ("Str", "upper"),
+            BuiltinMethod::StrLower => ("Str", "lower"),
+            BuiltinMethod::StrSubstring => ("Str", "substring"),
+            BuiltinMethod::StrContains => ("Str", "contains"),
+            BuiltinMethod::StrTrim => ("Str", "trim"),
+            BuiltinMethod::StrSplit => ("Str", "split"),
+            BuiltinMethod::StrReplace => ("Str", "replace"),
+            BuiltinMethod::StrStartsWith => ("Str", "starts_with"),
+            BuiltinMethod::StrEndsWith => ("Str", "ends_with"),
+            BuiltinMethod::StrIsEmpty => ("Str", "is_empty"),
+            BuiltinMethod::ListFirst => ("List", "first"),
+            BuiltinMethod::ListLast => ("List", "last"),
+            BuiltinMethod::ListContains => ("List", "contains"),
+            BuiltinMethod::ListSlice => ("List", "slice"),
+            BuiltinMethod::ListReverse => ("List", "reverse"),
+            BuiltinMethod::ListJoin => ("List", "join"),
+            BuiltinMethod::ListIsEmpty => ("List", "is_empty"),
+            BuiltinMethod::MapKeys => ("Map", "keys"),
+            BuiltinMethod::MapValues => ("Map", "values"),
+            BuiltinMethod::MapContainsKey => ("Map", "contains_key"),
+            BuiltinMethod::MapIsEmpty => ("Map", "is_empty"),
         }
     }
 
@@ -802,26 +913,31 @@ pub enum Expr {
         name: String,
         value: Box<Expr>,
         index: (usize, usize),
+        span: Span,
     },
     Variable {
         name: String,
         index: (usize, usize),
+        span: Span,
     },
     Call {
         fn_name: String,
         index: (usize, usize),
         args: Vec<KeywordArg>,
+        span: Span,
     },
     MethodCall {
         receiver: Box<Expr>,      // The object (e.g., mystring)
         method_name: String,      // The method name (e.g., upper)
         fn_index: (usize, usize), // Index of the function in symbol table
         args: Vec<KeywordArg>,    // Arguments (not including self)
+        span: Span,
     },
     DefineFunction {
         fn_name: String,
         index: (usize, usize),
         value: Box<Expr>, // Probably an Expr::Lambda
+        span: Span,
     },
     Lambda {
         value: Function,
@@ -833,11 +949,13 @@ pub enum Expr {
         data_type: DataType,
         value: Box<Expr>,
         mutable: bool,
+        span: Span,
     },
     DefineType {
         type_name: String,
         definition: DataType,
         index: (usize, usize),
+        span: Span,
     },
     If {
         cond: Box<Expr>,
@@ -857,6 +975,7 @@ pub enum Expr {
     Index {
         expr: Box<Expr>,
         index: Box<Expr>,
+        span: Span,
     },
     Len {
         expr: Box<Expr>,
@@ -947,7 +1066,7 @@ impl std::fmt::Display for Expr {
             Expr::Range(start, end) => {
                 write!(f, "{}..{}", start, end)
             }
-            Expr::Index { expr, index } => {
+            Expr::Index { expr, index, .. } => {
                 write!(f, "{}[{}]", expr, index)
             }
             Expr::Len { expr } => {
@@ -1063,5 +1182,122 @@ impl Expr {
             right: Box::new(r),
             op: Operator::Div,
         }
+    }
+}
+
+#[cfg(test)]
+mod builtin_table_tests {
+    use super::BuiltinMethod;
+    use std::collections::HashSet;
+
+    /// Guards the single source of truth for built-in methods.
+    ///
+    /// `registered_name` is an exhaustive match, so adding an enum variant
+    /// without handling it there is a compile error — this test then checks the
+    /// variant actually made it into `ALL` and is reachable via `from_name`.
+    #[test]
+    fn builtin_table_is_complete() {
+        // Bump this when adding a built-in method (and add it to `ALL`).
+        const EXPECTED: usize = 21;
+        assert_eq!(
+            BuiltinMethod::ALL.len(),
+            EXPECTED,
+            "BuiltinMethod::ALL changed size; update EXPECTED and check completion still lists every method"
+        );
+
+        let mut seen = HashSet::new();
+        for (type_name, method_name, method) in BuiltinMethod::ALL {
+            assert!(
+                seen.insert((*type_name, *method_name)),
+                "duplicate entry in BuiltinMethod::ALL: {type_name}.{method_name}"
+            );
+            assert_eq!(
+                method.registered_name(),
+                (*type_name, *method_name),
+                "BuiltinMethod::ALL disagrees with registered_name for {type_name}.{method_name}"
+            );
+            assert_eq!(
+                BuiltinMethod::from_name(type_name, method_name).as_ref(),
+                Some(method),
+                "from_name failed to resolve {type_name}.{method_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn from_name_rejects_unknown_methods() {
+        assert!(BuiltinMethod::from_name("Str", "nope").is_none());
+        assert!(BuiltinMethod::from_name("Int", "upper").is_none());
+        // `keys` exists on Map only, not on Str.
+        assert!(BuiltinMethod::from_name("Str", "keys").is_none());
+    }
+}
+
+#[cfg(test)]
+mod span_tests {
+    use super::{Expr, LiteralData, Span};
+
+    /// Pins the surprising-but-deliberate behaviour documented on `Span`.
+    /// If someone ever "fixes" `PartialEq` to compare ranges, this fails and
+    /// points them at why it can't: see `expr_equality_ignores_spans` below.
+    #[test]
+    fn eq_is_a_no_op_and_same_range_is_not() {
+        let a = Span(0, 5);
+        let b = Span(37, 42);
+
+        #[allow(clippy::nonminimal_bool)]
+        {
+            assert!(a == b, "Span::eq is intentionally always true");
+        }
+        assert!(!a.same_range(&b), "same_range must compare actual ranges");
+        assert!(a.same_range(&Span(0, 5)));
+
+        assert!(Span::NONE.is_none());
+        assert!(!a.is_none());
+    }
+
+    /// The reason `Span::eq` is a no-op: `Expr` derives `PartialEq`, and that
+    /// derived equality feeds type-compatibility checks. Two structurally
+    /// identical nodes at different source positions must compare equal.
+    #[test]
+    fn expr_equality_ignores_spans() {
+        let here = Expr::Variable {
+            name: "x".to_string(),
+            index: (0, 0),
+            span: Span(0, 1),
+        };
+        let there = Expr::Variable {
+            name: "x".to_string(),
+            index: (0, 0),
+            span: Span(120, 121),
+        };
+        assert_eq!(here, there);
+
+        // ...but a real difference still compares unequal.
+        let other = Expr::Variable {
+            name: "y".to_string(),
+            index: (0, 0),
+            span: Span(0, 1),
+        };
+        assert_ne!(here, other);
+
+        // Spans ride along inside larger structures too.
+        let lit_a = Expr::Let {
+            var_name: "x".to_string(),
+            data_type: crate::syntax::DataType::Int,
+            value: Box::new(Expr::Literal(LiteralData::Int(1))),
+            index: (0, 0),
+            mutable: false,
+            span: Span(0, 9),
+        };
+        let lit_b = Expr::Let {
+            var_name: "x".to_string(),
+            data_type: crate::syntax::DataType::Int,
+            value: Box::new(Expr::Literal(LiteralData::Int(1))),
+            index: (0, 0),
+            mutable: false,
+            span: Span::NONE,
+        };
+        assert_eq!(lit_a, lit_b);
     }
 }

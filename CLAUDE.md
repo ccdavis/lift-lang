@@ -37,6 +37,16 @@ cargo clippy
 
 # Check code without building
 cargo check
+
+# Build the language server (the `lsp` feature is on by default, so this is
+# also built by a plain `cargo build` / `cargo install --path .`)
+cargo build --bin lift-lsp
+
+# Smoke-test the language server over stdio
+scripts/lsp_smoke.sh
+
+# Interpreter/JIT-only build without the LSP dependencies (tokio, tower-lsp)
+cargo build --no-default-features
 ```
 
 ## Architecture Overview
@@ -93,6 +103,15 @@ Lift is a statically-typed, expression-based programming language that can be bo
    - Reference-counted heap values with retain/release codegen, immortal string pool for literals
    - Higher-order functions and closures (lambdas as values, captures via heap closure record)
    - Use `--compile` flag to run compiled mode
+
+8. **Language Server** (`src/lsp/`, `src/bin/lift_lsp.rs`; behind the `lsp` feature, on by default)
+   - `lift-lsp` binary speaks LSP over stdio via `tower-lsp`; any LSP-capable editor can drive it
+   - `lsp/analysis.rs` runs the same parse + `Expr::prepare()` pipeline as the CLI and maps `CompileError` spans to LSP ranges, so editor diagnostics match CLI errors exactly
+   - `lsp/completion.rs` offers keywords, symbols, and (after `.`) built-in + user-defined methods. Items come from a `CompletionSnapshot` taken at the last revision that parsed, so completion keeps working mid-edit
+   - Source spans: `Span(start, end)` byte ranges (from LALRPOP `@L`/`@R`) on `Let`, `Variable`, `Call`, `MethodCall`, `DefineFunction`, `Assign`, `DefineType`, `Index`, and `Param`. `Span::eq` is deliberately a no-op so derived `Expr` equality ignores locations; compare spans with `same_range()`. Errors raised inside span-less nodes (binary ops, `if`, `output`, …) fall back to the enclosing statement's span via `CompileError::or_span`, applied in blocks, `let`, `:=`, calls, and method calls
+   - `CompileError::display_with_source(src)` renders `line, col` for the CLI/REPL; `Display` alone only has byte offsets
+   - `BuiltinMethod::ALL` is the single source of truth for built-in methods (used by `from_name` and by completion)
+   - Editor clients: `editors/vscode/` (extension + TextMate grammar), `editors/nvim/` (drop-in plugin), `tree-sitter-lift/` (tree-sitter grammar + highlight queries for Neovim/Helix/Zed; `src/parser.c` is generated and committed). `./install.sh` builds and installs the binaries and editor support; see `INSTALL.md`
 
 ### Language Design Principles
 

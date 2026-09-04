@@ -468,7 +468,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 variables,
             ),
 
-            Expr::Index { expr, index } => Self::compile_index(
+            Expr::Index { expr, index, .. } => Self::compile_index(
                 builder,
                 expr,
                 index,

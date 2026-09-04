@@ -189,8 +189,7 @@ impl JITCompiler {
         // designed to NOT panic across the FFI boundary (see
         // `runtime::runtime_error`), so this is defense-in-depth.
         let main_fn = unsafe { std::mem::transmute::<_, fn() -> i64>(code) };
-        let exec_result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| main_fn()));
+        let exec_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| main_fn()));
 
         // Always clean up the immortal string pool, even on panic.
         unsafe {
@@ -366,10 +365,12 @@ mod tests {
                     data_type: crate::syntax::DataType::Int,
                     value: Box::new(Expr::Literal(LiteralData::Int(42))),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Variable {
                     name: "x".to_string(),
                     index: (0, 0),
+                    span: crate::syntax::Span::NONE,
                 },
             ],
             environment: 0,
@@ -396,6 +397,7 @@ mod tests {
                     data_type: crate::syntax::DataType::Int,
                     value: Box::new(Expr::Literal(LiteralData::Int(10))),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Let {
                     var_name: "y".to_string(),
@@ -403,16 +405,19 @@ mod tests {
                     data_type: crate::syntax::DataType::Int,
                     value: Box::new(Expr::Literal(LiteralData::Int(20))),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::BinaryExpr {
                     left: Box::new(Expr::Variable {
                         name: "x".to_string(),
                         index: (0, 0),
+                        span: crate::syntax::Span::NONE,
                     }),
                     op: Operator::Add,
                     right: Box::new(Expr::Variable {
                         name: "y".to_string(),
                         index: (0, 0),
+                        span: crate::syntax::Span::NONE,
                     }),
                 },
             ],
@@ -440,15 +445,18 @@ mod tests {
                     data_type: crate::syntax::DataType::Int,
                     value: Box::new(Expr::Literal(LiteralData::Int(5))),
                     mutable: true,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Assign {
                     name: "x".to_string(),
                     value: Box::new(Expr::Literal(LiteralData::Int(10))),
                     index: (0, 0),
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Variable {
                     name: "x".to_string(),
                     index: (0, 0),
+                    span: crate::syntax::Span::NONE,
                 },
             ],
             environment: 0,
@@ -475,12 +483,14 @@ mod tests {
                     data_type: crate::syntax::DataType::Int,
                     value: Box::new(Expr::Literal(LiteralData::Int(5))),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::If {
                     cond: Box::new(Expr::BinaryExpr {
                         left: Box::new(Expr::Variable {
                             name: "x".to_string(),
                             index: (0, 0),
+                            span: crate::syntax::Span::NONE,
                         }),
                         op: Operator::Gt,
                         right: Box::new(Expr::Literal(LiteralData::Int(3))),
@@ -750,13 +760,16 @@ mod tests {
                         ],
                     }),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Index {
                     expr: Box::new(Expr::Variable {
                         name: "nums".to_string(),
                         index: (0, 0),
+                        span: crate::syntax::Span::NONE,
                     }),
                     index: Box::new(Expr::Literal(LiteralData::Int(1))),
+                    span: crate::syntax::Span::NONE,
                 },
             ],
             environment: 0,
@@ -828,13 +841,16 @@ mod tests {
                         ],
                     }),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Index {
                     expr: Box::new(Expr::Variable {
                         name: "ages".to_string(),
                         index: (0, 0),
+                        span: crate::syntax::Span::NONE,
                     }),
                     index: Box::new(Expr::Literal(LiteralData::Int(2))),
+                    span: crate::syntax::Span::NONE,
                 },
             ],
             environment: 0,
@@ -882,13 +898,16 @@ mod tests {
                         ],
                     }),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Index {
                     expr: Box::new(Expr::Variable {
                         name: "nums".to_string(),
                         index: (0, 0),
+                        span: crate::syntax::Span::NONE,
                     }),
                     index: Box::new(Expr::Literal(LiteralData::Int(2))),
+                    span: crate::syntax::Span::NONE,
                 },
             ],
             environment: 0,
@@ -924,14 +943,17 @@ mod tests {
                         ],
                     }),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::If {
                     cond: Box::new(Expr::Index {
                         expr: Box::new(Expr::Variable {
                             name: "flags".to_string(),
                             index: (0, 0),
+                            span: crate::syntax::Span::NONE,
                         }),
                         index: Box::new(Expr::Literal(LiteralData::Int(1))),
+                        span: crate::syntax::Span::NONE,
                     }),
                     then: Box::new(Expr::Literal(LiteralData::Int(100))),
                     final_else: Box::new(Expr::Literal(LiteralData::Int(200))),
@@ -970,14 +992,17 @@ mod tests {
                         ],
                     }),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Output {
                     data: vec![Expr::Index {
                         expr: Box::new(Expr::Variable {
                             name: "names".to_string(),
                             index: (0, 0),
+                            span: crate::syntax::Span::NONE,
                         }),
                         index: Box::new(Expr::Literal(LiteralData::Int(1))),
+                        span: crate::syntax::Span::NONE,
                     }],
                 },
                 Expr::Literal(LiteralData::Int(0)),
@@ -1029,13 +1054,16 @@ mod tests {
                         ],
                     }),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Index {
                     expr: Box::new(Expr::Variable {
                         name: "vals".to_string(),
                         index: (0, 0),
+                        span: crate::syntax::Span::NONE,
                     }),
                     index: Box::new(Expr::Literal(LiteralData::Bool(false))),
+                    span: crate::syntax::Span::NONE,
                 },
             ],
             environment: 0,
@@ -1088,11 +1116,13 @@ mod tests {
                         ],
                     }),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Len {
                     expr: Box::new(Expr::Variable {
                         name: "nums".to_string(),
                         index: (0, 0),
+                        span: crate::syntax::Span::NONE,
                     }),
                 },
             ],
@@ -1140,11 +1170,13 @@ mod tests {
                         ],
                     }),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Len {
                     expr: Box::new(Expr::Variable {
                         name: "ages".to_string(),
                         index: (0, 0),
+                        span: crate::syntax::Span::NONE,
                     }),
                 },
             ],
@@ -1445,6 +1477,7 @@ mod tests {
                     data_type: crate::syntax::DataType::Flt,
                     value: Box::new(Expr::Literal(LiteralData::Flt(3.14159))),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Let {
                     var_name: "radius".to_string(),
@@ -1452,6 +1485,7 @@ mod tests {
                     data_type: crate::syntax::DataType::Flt,
                     value: Box::new(Expr::Literal(LiteralData::Flt(2.0))),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Output {
                     data: vec![Expr::BinaryExpr {
@@ -1459,17 +1493,20 @@ mod tests {
                             left: Box::new(Expr::Variable {
                                 name: "pi".to_string(),
                                 index: (0, 0),
+                                span: crate::syntax::Span::NONE,
                             }),
                             op: Operator::Mul,
                             right: Box::new(Expr::Variable {
                                 name: "radius".to_string(),
                                 index: (0, 0),
+                                span: crate::syntax::Span::NONE,
                             }),
                         }),
                         op: Operator::Mul,
                         right: Box::new(Expr::Variable {
                             name: "radius".to_string(),
                             index: (0, 0),
+                            span: crate::syntax::Span::NONE,
                         }),
                     }],
                 },
@@ -1525,6 +1562,7 @@ mod tests {
                     data_type: DataType::Int,
                     value: Box::new(Expr::Literal(LiteralData::Int(5))),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Let {
                     var_name: "end".to_string(),
@@ -1532,6 +1570,7 @@ mod tests {
                     data_type: DataType::Int,
                     value: Box::new(Expr::Literal(LiteralData::Int(15))),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Let {
                     var_name: "r".to_string(),
@@ -1544,19 +1583,23 @@ mod tests {
                         left: Box::new(Expr::Variable {
                             name: "start".to_string(),
                             index: (0, 0),
+                            span: crate::syntax::Span::NONE,
                         }),
                         op: Operator::Range,
                         right: Box::new(Expr::Variable {
                             name: "end".to_string(),
                             index: (0, 0),
+                            span: crate::syntax::Span::NONE,
                         }),
                     }),
                     mutable: false,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Output {
                     data: vec![Expr::Variable {
                         name: "r".to_string(),
                         index: (0, 0),
+                        span: crate::syntax::Span::NONE,
                     }],
                 },
                 Expr::Literal(LiteralData::Int(0)),
@@ -1598,6 +1641,7 @@ mod tests {
                         },
                         environment: 0,
                     }),
+                    span: crate::syntax::Span::NONE,
                 },
                 // Call function and output
                 Expr::Output {
@@ -1605,6 +1649,7 @@ mod tests {
                         fn_name: "get_five".to_string(),
                         index: (0, 0),
                         args: vec![],
+                        span: crate::syntax::Span::NONE,
                     }],
                 },
                 Expr::Literal(LiteralData::Int(0)),
@@ -1645,6 +1690,7 @@ mod tests {
                                     default: None,
                                     index: (0, 0),
                                     copy: false,
+                                    span: crate::syntax::Span::NONE,
                                 },
                                 Param {
                                     name: "y".to_string(),
@@ -1652,6 +1698,7 @@ mod tests {
                                     default: None,
                                     index: (0, 0),
                                     copy: false,
+                                    span: crate::syntax::Span::NONE,
                                 },
                             ],
                             return_type: DataType::Int,
@@ -1659,11 +1706,13 @@ mod tests {
                                 left: Box::new(Expr::Variable {
                                     name: "x".to_string(),
                                     index: (0, 0),
+                                    span: crate::syntax::Span::NONE,
                                 }),
                                 op: Operator::Add,
                                 right: Box::new(Expr::Variable {
                                     name: "y".to_string(),
                                     index: (0, 0),
+                                    span: crate::syntax::Span::NONE,
                                 }),
                             }),
                             receiver_type: None,
@@ -1671,6 +1720,7 @@ mod tests {
                         },
                         environment: 0,
                     }),
+                    span: crate::syntax::Span::NONE,
                 },
                 // Call function and output
                 Expr::Output {
@@ -1687,6 +1737,7 @@ mod tests {
                                 value: Expr::Literal(LiteralData::Int(4)),
                             },
                         ],
+                        span: crate::syntax::Span::NONE,
                     }],
                 },
                 Expr::Literal(LiteralData::Int(0)),
@@ -1728,6 +1779,7 @@ mod tests {
                                 default: None,
                                 index: (0, 0),
                                 copy: false,
+                                span: crate::syntax::Span::NONE,
                             }],
                             return_type: DataType::Int,
                             body: Box::new(Expr::If {
@@ -1735,6 +1787,7 @@ mod tests {
                                     left: Box::new(Expr::Variable {
                                         name: "n".to_string(),
                                         index: (0, 0),
+                                        span: crate::syntax::Span::NONE,
                                     }),
                                     op: Operator::Lte,
                                     right: Box::new(Expr::Literal(LiteralData::Int(1))),
@@ -1744,6 +1797,7 @@ mod tests {
                                     left: Box::new(Expr::Variable {
                                         name: "n".to_string(),
                                         index: (0, 0),
+                                        span: crate::syntax::Span::NONE,
                                     }),
                                     op: Operator::Mul,
                                     right: Box::new(Expr::Call {
@@ -1755,11 +1809,13 @@ mod tests {
                                                 left: Box::new(Expr::Variable {
                                                     name: "n".to_string(),
                                                     index: (0, 0),
+                                                    span: crate::syntax::Span::NONE,
                                                 }),
                                                 op: Operator::Sub,
                                                 right: Box::new(Expr::Literal(LiteralData::Int(1))),
                                             },
                                         }],
+                                        span: crate::syntax::Span::NONE,
                                     }),
                                 }),
                             }),
@@ -1768,6 +1824,7 @@ mod tests {
                         },
                         environment: 0,
                     }),
+                    span: crate::syntax::Span::NONE,
                 },
                 // Call function and output
                 Expr::Output {
@@ -1778,6 +1835,7 @@ mod tests {
                             name: "n".to_string(),
                             value: Expr::Literal(LiteralData::Int(5)),
                         }],
+                        span: crate::syntax::Span::NONE,
                     }],
                 },
                 Expr::Literal(LiteralData::Int(0)),
@@ -1811,16 +1869,19 @@ mod tests {
                     mutable: false,
                     index: (0, 0),
                     data_type: DataType::Str,
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Output {
                     data: vec![Expr::MethodCall {
                         receiver: Box::new(Expr::Variable {
                             name: "s".to_string(),
                             index: (0, 0),
+                            span: crate::syntax::Span::NONE,
                         }),
                         method_name: "upper".to_string(),
                         fn_index: (0, 0),
                         args: vec![],
+                        span: crate::syntax::Span::NONE,
                     }],
                 },
                 Expr::Literal(LiteralData::Int(0)),
@@ -1862,6 +1923,7 @@ mod tests {
                                 value: Expr::Literal(LiteralData::Int(5)),
                             },
                         ],
+                        span: crate::syntax::Span::NONE,
                     }],
                 },
                 Expr::Literal(LiteralData::Int(0)),
@@ -1901,6 +1963,7 @@ mod tests {
                         method_name: "first".to_string(),
                         fn_index: (0, 0),
                         args: vec![],
+                        span: crate::syntax::Span::NONE,
                     }],
                 },
                 Expr::Literal(LiteralData::Int(0)),
@@ -1944,6 +2007,7 @@ mod tests {
                     data_type: DataType::List {
                         element_type: Box::new(DataType::Int),
                     },
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Let {
                     var_name: "rev".to_string(),
@@ -1951,26 +2015,31 @@ mod tests {
                         receiver: Box::new(Expr::Variable {
                             name: "nums".to_string(),
                             index: (0, 0),
+                            span: crate::syntax::Span::NONE,
                         }),
                         method_name: "reverse".to_string(),
                         fn_index: (0, 0),
                         args: vec![],
+                        span: crate::syntax::Span::NONE,
                     }),
                     mutable: false,
                     index: (0, 0),
                     data_type: DataType::List {
                         element_type: Box::new(DataType::Int),
                     },
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Output {
                     data: vec![Expr::MethodCall {
                         receiver: Box::new(Expr::Variable {
                             name: "rev".to_string(),
                             index: (0, 0),
+                            span: crate::syntax::Span::NONE,
                         }),
                         method_name: "first".to_string(),
                         fn_index: (0, 0),
                         args: vec![],
+                        span: crate::syntax::Span::NONE,
                     }],
                 },
                 Expr::Literal(LiteralData::Int(0)),
@@ -2015,6 +2084,7 @@ mod tests {
                         key_type: Box::new(DataType::Int),
                         value_type: Box::new(DataType::Int),
                     },
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Let {
                     var_name: "k".to_string(),
@@ -2022,26 +2092,31 @@ mod tests {
                         receiver: Box::new(Expr::Variable {
                             name: "m".to_string(),
                             index: (0, 0),
+                            span: crate::syntax::Span::NONE,
                         }),
                         method_name: "keys".to_string(),
                         fn_index: (0, 0),
                         args: vec![],
+                        span: crate::syntax::Span::NONE,
                     }),
                     mutable: false,
                     index: (0, 0),
                     data_type: DataType::List {
                         element_type: Box::new(DataType::Int),
                     },
+                    span: crate::syntax::Span::NONE,
                 },
                 Expr::Output {
                     data: vec![Expr::MethodCall {
                         receiver: Box::new(Expr::Variable {
                             name: "k".to_string(),
                             index: (0, 0),
+                            span: crate::syntax::Span::NONE,
                         }),
                         method_name: "first".to_string(),
                         fn_index: (0, 0),
                         args: vec![],
+                        span: crate::syntax::Span::NONE,
                     }],
                 },
                 Expr::Literal(LiteralData::Int(0)),
