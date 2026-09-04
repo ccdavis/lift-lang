@@ -6,6 +6,7 @@
 
 use lift_lang::compiler::JITCompiler;
 use lift_lang::grammar;
+use lift_lang::interpreter::Interpreter;
 use lift_lang::semantic::{determine_type_with_symbols, CompileError};
 use lift_lang::symboltable::SymbolTable;
 use lift_lang::syntax::{DataType, Expr};
@@ -132,17 +133,17 @@ fn front_end(code: &str) -> Result<(Expr, SymbolTable), u8> {
 }
 
 fn interpret_code(code: &str) -> u8 {
-    let (ast, mut symbols) = match front_end(code) {
+    let (ast, symbols) = match front_end(code) {
         Ok(ready) => ready,
         Err(status) => return status,
     };
-    match ast.interpret(&mut symbols, 0) {
+    match ast.interpret(&symbols) {
         Ok(result) => {
             println!("{result}");
             EXIT_OK
         }
         Err(e) => {
-            eprintln!("Runtime error: {e}");
+            eprintln!("{}", e.display_with_source(code));
             EXIT_RUNTIME
         }
     }
@@ -191,6 +192,9 @@ fn history_path() -> Option<std::path::PathBuf> {
 fn repl() -> u8 {
     let parser = grammar::ProgramPartExprParser::new();
     let mut symbols = SymbolTable::new();
+    // One interpreter for the session, so earlier statements' variables and
+    // functions stay defined.
+    let mut interpreter = Interpreter::new();
     let mut editor = match DefaultEditor::new() {
         Ok(editor) => editor,
         Err(e) => {
@@ -255,9 +259,9 @@ fn repl() -> u8 {
                 }
                 continue 'statements;
             }
-            match ast.interpret(&mut symbols, 0) {
+            match interpreter.run(&ast, &symbols) {
                 Ok(result) => println!("=> {result}"),
-                Err(e) => eprintln!("Runtime error: {e}"),
+                Err(e) => eprintln!("{}", e.display_with_source(&buffer)),
             }
             count += 1;
             continue 'statements;

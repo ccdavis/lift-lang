@@ -16,10 +16,7 @@ function-call := IDENTIFIER "(" <arg-list> ")"
 arg-list := EPSILON
           | <expr> ("," <expr
 */
-#![allow(unused_variables)]
-
 use std::collections::HashMap;
-use std::error::Error;
 use std::fmt::Debug;
 use std::rc::Rc;
 
@@ -482,299 +479,6 @@ impl BuiltinMethod {
             BuiltinMethod::MapIsEmpty => ("Map", "is_empty"),
         }
     }
-
-    /// Execute this built-in method with the given receiver and arguments.
-    ///
-    /// String content is stored without quotes, so the string methods work on
-    /// the value as-is. The index rules of `substring`/`slice` and the empty
-    /// delimiter rule of `split` are shared with the JIT runtime through
-    /// `crate::runtime::{checked_range, char_substring}` so both backends
-    /// agree (docs/SEMANTICS.md).
-    pub fn execute(&self, receiver: Expr, args: Vec<Expr>) -> Result<Expr, Box<dyn Error>> {
-        match self {
-            // === String Methods ===
-            BuiltinMethod::StrUpper => {
-                let s = str_receiver(&receiver, "upper")?;
-                Ok(str_value(s.to_uppercase()))
-            }
-
-            BuiltinMethod::StrLower => {
-                let s = str_receiver(&receiver, "lower")?;
-                Ok(str_value(s.to_lowercase()))
-            }
-
-            BuiltinMethod::StrSubstring => {
-                let s = str_receiver(&receiver, "substring")?;
-                let (start, end) = two_int_args(&args, "substring")?;
-                let sub = crate::runtime::char_substring(s, start, end)?;
-                Ok(str_value(sub.to_string()))
-            }
-
-            BuiltinMethod::StrContains => {
-                let s = str_receiver(&receiver, "contains")?;
-                let needle = one_str_arg(&args, "contains")?;
-                Ok(bool_value(s.contains(needle)))
-            }
-
-            BuiltinMethod::StrTrim => {
-                let s = str_receiver(&receiver, "trim")?;
-                Ok(str_value(s.trim().to_string()))
-            }
-
-            BuiltinMethod::StrSplit => {
-                let s = str_receiver(&receiver, "split")?;
-                let delim = one_str_arg(&args, "split")?;
-                if delim.is_empty() {
-                    return Err("split() delimiter must not be empty".into());
-                }
-                let parts = s
-                    .split(delim)
-                    .map(|part| str_value(part.to_string()))
-                    .collect();
-                Ok(Expr::RuntimeList {
-                    data_type: DataType::Str,
-                    data: parts,
-                })
-            }
-
-            BuiltinMethod::StrReplace => {
-                let s = str_receiver(&receiver, "replace")?;
-                let (old, new) = two_str_args(&args, "replace")?;
-                Ok(str_value(s.replace(old, new)))
-            }
-
-            BuiltinMethod::StrStartsWith => {
-                let s = str_receiver(&receiver, "starts_with")?;
-                let prefix = one_str_arg(&args, "starts_with")?;
-                Ok(bool_value(s.starts_with(prefix)))
-            }
-
-            BuiltinMethod::StrEndsWith => {
-                let s = str_receiver(&receiver, "ends_with")?;
-                let suffix = one_str_arg(&args, "ends_with")?;
-                Ok(bool_value(s.ends_with(suffix)))
-            }
-
-            BuiltinMethod::StrIsEmpty => {
-                let s = str_receiver(&receiver, "is_empty")?;
-                Ok(bool_value(s.is_empty()))
-            }
-
-            // === List Methods ===
-            BuiltinMethod::ListFirst => match receiver {
-                Expr::RuntimeList { ref data, .. } => data
-                    .first()
-                    .cloned()
-                    .ok_or_else(|| "first() called on empty list".into()),
-                _ => Err("first() can only be called on lists".into()),
-            },
-
-            BuiltinMethod::ListLast => match receiver {
-                Expr::RuntimeList { ref data, .. } => data
-                    .last()
-                    .cloned()
-                    .ok_or_else(|| "last() called on empty list".into()),
-                _ => Err("last() can only be called on lists".into()),
-            },
-
-            BuiltinMethod::ListContains => match receiver {
-                Expr::RuntimeList { ref data, .. } => {
-                    if args.len() != 1 {
-                        return Err("contains() requires exactly 1 argument".into());
-                    }
-                    // Structural equality, like `=` (docs/SEMANTICS.md).
-                    let found = data
-                        .iter()
-                        .any(|elem| crate::interpreter::compare_exprs_for_equality(elem, &args[0]));
-                    Ok(bool_value(found))
-                }
-                _ => Err("contains() can only be called on lists".into()),
-            },
-
-            BuiltinMethod::ListSlice => match receiver {
-                Expr::RuntimeList {
-                    ref data,
-                    ref data_type,
-                } => {
-                    let (start, end) = two_int_args(&args, "slice")?;
-                    let (start, end) =
-                        crate::runtime::checked_range("slice", start, end, data.len())?;
-                    Ok(Expr::RuntimeList {
-                        data_type: data_type.clone(),
-                        data: data[start..end].to_vec(),
-                    })
-                }
-                _ => Err("slice() can only be called on lists".into()),
-            },
-
-            BuiltinMethod::ListReverse => match receiver {
-                Expr::RuntimeList {
-                    ref data,
-                    ref data_type,
-                } => {
-                    let mut reversed = data.clone();
-                    reversed.reverse();
-                    Ok(Expr::RuntimeList {
-                        data_type: data_type.clone(),
-                        data: reversed,
-                    })
-                }
-                _ => Err("reverse() can only be called on lists".into()),
-            },
-
-            BuiltinMethod::ListJoin => match receiver {
-                Expr::RuntimeList { ref data, .. } => {
-                    let sep = one_str_arg(&args, "join")?;
-                    let mut parts: Vec<&str> = Vec::with_capacity(data.len());
-                    for elem in data {
-                        match as_str(elem) {
-                            Some(s) => parts.push(s),
-                            None => {
-                                return Err("join() can only be called on lists of strings".into())
-                            }
-                        }
-                    }
-                    Ok(str_value(parts.join(sep)))
-                }
-                _ => Err("join() can only be called on lists".into()),
-            },
-
-            BuiltinMethod::ListIsEmpty => match receiver {
-                Expr::RuntimeList { ref data, .. } => Ok(bool_value(data.is_empty())),
-                _ => Err("is_empty() can only be called on lists".into()),
-            },
-
-            // === Map Methods ===
-            BuiltinMethod::MapKeys => match receiver {
-                Expr::RuntimeMap {
-                    ref data,
-                    ref key_type,
-                    ..
-                } => {
-                    // Keys in key order (docs/SEMANTICS.md).
-                    let mut keys: Vec<&KeyData> = data.keys().collect();
-                    keys.sort();
-                    let keys = keys
-                        .into_iter()
-                        .map(|key| Expr::RuntimeData(LiteralData::from(key.clone())))
-                        .collect();
-                    Ok(Expr::RuntimeList {
-                        data_type: key_type.clone(),
-                        data: keys,
-                    })
-                }
-                _ => Err("keys() can only be called on maps".into()),
-            },
-
-            BuiltinMethod::MapValues => match receiver {
-                Expr::RuntimeMap {
-                    ref data,
-                    ref value_type,
-                    ..
-                } => {
-                    // Values in key order, matching keys().
-                    let mut entries: Vec<(&KeyData, &Expr)> = data.iter().collect();
-                    entries.sort_by_key(|(k, _)| *k);
-                    let values = entries.into_iter().map(|(_, v)| v.clone()).collect();
-                    Ok(Expr::RuntimeList {
-                        data_type: value_type.clone(),
-                        data: values,
-                    })
-                }
-                _ => Err("values() can only be called on maps".into()),
-            },
-
-            BuiltinMethod::MapContainsKey => match receiver {
-                Expr::RuntimeMap { ref data, .. } => {
-                    if args.len() != 1 {
-                        return Err("contains_key() requires exactly 1 argument".into());
-                    }
-                    let key = match &args[0] {
-                        Expr::Literal { value: lit, .. } | Expr::RuntimeData(lit) => match lit {
-                            LiteralData::Int(i) => KeyData::Int(*i),
-                            LiteralData::Str(s) => KeyData::Str(s.clone()),
-                            LiteralData::Bool(b) => KeyData::Bool(*b),
-                            LiteralData::Flt(_) => {
-                                return Err("contains_key() key must be Int, Str, or Bool".into())
-                            }
-                        },
-                        _ => return Err("contains_key() key must be Int, Str, or Bool".into()),
-                    };
-                    Ok(bool_value(data.contains_key(&key)))
-                }
-                _ => Err("contains_key() can only be called on maps".into()),
-            },
-
-            BuiltinMethod::MapIsEmpty => match receiver {
-                Expr::RuntimeMap { ref data, .. } => Ok(bool_value(data.is_empty())),
-                _ => Err("is_empty() can only be called on maps".into()),
-            },
-        }
-    }
-}
-
-// ----- Argument helpers for the built-in methods -----------------------------
-
-fn str_value(s: String) -> Expr {
-    Expr::RuntimeData(LiteralData::Str(s.into()))
-}
-
-fn bool_value(b: bool) -> Expr {
-    Expr::RuntimeData(LiteralData::Bool(b))
-}
-
-/// The content of a string literal or runtime string value.
-fn as_str(expr: &Expr) -> Option<&str> {
-    match expr {
-        Expr::Literal {
-            value: LiteralData::Str(s),
-            ..
-        }
-        | Expr::RuntimeData(LiteralData::Str(s)) => Some(s),
-        _ => None,
-    }
-}
-
-fn as_int(expr: &Expr) -> Option<i64> {
-    match expr {
-        Expr::Literal {
-            value: LiteralData::Int(i),
-            ..
-        }
-        | Expr::RuntimeData(LiteralData::Int(i)) => Some(*i),
-        _ => None,
-    }
-}
-
-fn str_receiver<'a>(receiver: &'a Expr, method: &str) -> Result<&'a str, Box<dyn Error>> {
-    as_str(receiver).ok_or_else(|| format!("{method}() can only be called on strings").into())
-}
-
-fn one_str_arg<'a>(args: &'a [Expr], method: &str) -> Result<&'a str, Box<dyn Error>> {
-    if args.len() != 1 {
-        return Err(format!("{method}() requires exactly 1 argument").into());
-    }
-    as_str(&args[0]).ok_or_else(|| format!("{method}() requires a string argument").into())
-}
-
-fn two_str_args<'a>(args: &'a [Expr], method: &str) -> Result<(&'a str, &'a str), Box<dyn Error>> {
-    if args.len() != 2 {
-        return Err(format!("{method}() requires exactly 2 arguments").into());
-    }
-    match (as_str(&args[0]), as_str(&args[1])) {
-        (Some(a), Some(b)) => Ok((a, b)),
-        _ => Err(format!("{method}() requires two string arguments").into()),
-    }
-}
-
-fn two_int_args(args: &[Expr], method: &str) -> Result<(i64, i64), Box<dyn Error>> {
-    if args.len() != 2 {
-        return Err(format!("{method}() requires exactly 2 arguments").into());
-    }
-    match (as_int(&args[0]), as_int(&args[1])) {
-        (Some(a), Some(b)) => Ok((a, b)),
-        _ => Err(format!("{method}() requires integer arguments").into()),
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -952,12 +656,7 @@ impl std::fmt::Display for Expr {
             Expr::Literal { value: d, .. } => {
                 write!(f, "{}", d)
             }
-            Expr::RuntimeData(d) => {
-                write!(f, "{}", d)
-            }
-            Expr::ListLiteral {
-                data_type, data, ..
-            } => {
+            Expr::ListLiteral { data, .. } => {
                 let printed_items = data
                     .iter()
                     .map(|i| i.to_string())
@@ -966,21 +665,7 @@ impl std::fmt::Display for Expr {
 
                 write!(f, "[{}]", printed_items)
             }
-            Expr::RuntimeList { data_type, data } => {
-                let printed_items = data
-                    .iter()
-                    .map(|i| i.to_string())
-                    .collect::<Vec<String>>()
-                    .join(",");
-
-                write!(f, "[{}]", printed_items)
-            }
-            Expr::MapLiteral {
-                key_type,
-                value_type,
-                data,
-                ..
-            } => {
+            Expr::MapLiteral { data, .. } => {
                 let printed_pairs = data
                     .iter()
                     .map(|(k, v)| format!("{}:{}", k, v))
@@ -988,37 +673,11 @@ impl std::fmt::Display for Expr {
                     .join(",");
                 write!(f, "{{{}}}", printed_pairs)
             }
-            Expr::RuntimeMap {
-                key_type,
-                value_type,
-                data,
-            } => {
-                // Entries are displayed in key order (by value, not by text).
-                let mut entries: Vec<(&KeyData, &Expr)> = data.iter().collect();
-                entries.sort_by_key(|(k, _)| *k);
-                let pairs: Vec<String> = entries
-                    .iter()
-                    .map(|(k, v)| format!("{}:{}", k, v))
-                    .collect();
-                write!(f, "{{{}}}", pairs.join(","))
-            }
             Expr::StructLiteral {
                 type_name, fields, ..
             } => {
                 write!(f, "{} {{ ", type_name)?;
                 for (i, (name, value)) in fields.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{}: {}", name, value)?;
-                }
-                write!(f, " }}")
-            }
-            Expr::RuntimeStruct { type_name, fields } => {
-                write!(f, "{} {{ ", type_name)?;
-                let mut sorted_fields: Vec<_> = fields.iter().collect();
-                sorted_fields.sort_by_key(|(name, _)| *name);
-                for (i, (name, value)) in sorted_fields.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
@@ -1069,47 +728,6 @@ impl std::fmt::Display for Expr {
 }
 
 impl Expr {
-    // Makes copies of the initial data emitted by the parser for use at runtime.
-    // Only happens once when starting the interpreter, so maximum performance isn't too
-    // important.
-    pub fn copy_to_runtime_data(&self) -> Expr {
-        match self {
-            Expr::Literal { value, .. } => Expr::RuntimeData(value.clone()),
-            Expr::ListLiteral {
-                ref data_type,
-                ref data,
-                ..
-            } => {
-                let upgraded_items = data
-                    .iter()
-                    .map(|i| i.copy_to_runtime_data())
-                    .collect::<Vec<Expr>>();
-                Expr::RuntimeList {
-                    data_type: data_type.clone(),
-                    data: upgraded_items.clone(),
-                }
-            }
-            Expr::MapLiteral {
-                key_type,
-                value_type,
-                data,
-                ..
-            } => {
-                let upgraded_values = data
-                    .iter()
-                    .map(|item| (item.0.clone(), item.1.copy_to_runtime_data()))
-                    .collect::<HashMap<KeyData, Expr>>();
-                Expr::RuntimeMap {
-                    key_type: key_type.clone(),
-                    value_type: value_type.clone(),
-                    data: upgraded_values,
-                }
-            }
-            _ => Expr::Unit,
-            //_ => panic!("Error converting compiled data into runtime representation:\n -->  '{:?}' \nProbably this is an accidentally unsupported data structure -- a compiler bug.", &self),
-        }
-    }
-
     pub fn has_value(&self, value: &LiteralData) -> bool {
         if let (Expr::Literal { value: l, .. }, r) = (self, value) {
             l == r

@@ -6,11 +6,11 @@
 //! their dotted `Type.method` names. Every other scope records its parent, and
 //! name lookup walks that chain.
 //!
-//! Each symbol carries three things in parallel vectors: its compile-time
+//! Each symbol carries two things in parallel vectors: its compile-time
 //! value (`data`: the `Let` that declared a variable, the `Lambda` of a
-//! function), its checked type (`symbol_types`, written by the semantic
-//! analyser), and its runtime value (`runtime_value`, used by the tree-walking
-//! interpreter).
+//! function) and its checked type (`symbol_types`, written by the semantic
+//! analyser). Runtime values live in the interpreter's frames, indexed by
+//! the same `(scope, slot)`; see [`SymbolTable::slot_count`].
 
 use crate::semantic::CompileError;
 use crate::syntax::BuiltinMethod;
@@ -53,7 +53,6 @@ pub struct Scope {
     pub parent: Option<usize>,
     pub data: Vec<Expr>,
     pub types: Vec<DataType>,
-    pub runtime_value: Vec<Expr>,
     pub name: HashMap<usize, String>,
     pub index: HashMap<String, usize>,
     pub type_name: HashMap<usize, String>,
@@ -361,6 +360,28 @@ impl SymbolTable {
         self.0.len()
     }
 
+    /// The number of symbols declared in `scope`: the size of the frame the
+    /// interpreter creates when it enters the scope.
+    pub fn slot_count(&self, scope: usize) -> usize {
+        self.0.get(scope).map_or(0, |s| s.data.len())
+    }
+
+    /// If the symbol at `index` is a built-in method, which one and its
+    /// parameters (`self` first).
+    pub fn builtin_at(&self, index: &(usize, usize)) -> Option<(&BuiltinMethod, &[Param])> {
+        let func = match self.get_symbol_value(index)? {
+            Expr::Lambda { value, .. } => value,
+            Expr::DefineFunction { value, .. } => match value.as_ref() {
+                Expr::Lambda { value, .. } => value,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        func.builtin
+            .as_ref()
+            .map(|builtin| (builtin, func.params.as_slice()))
+    }
+
     /// Every user-visible symbol across all scopes, as `(name, type)`, for
     /// language-server completion. Deduplicated by name (first occurrence wins).
     /// Method symbols (named `Type.method`) are excluded — those are offered via
@@ -452,20 +473,8 @@ impl SymbolTable {
         self.0[index.0].data[index.1] = value;
     }
 
-    pub fn update_runtime_value(&mut self, value: Expr, index: &(usize, usize)) {
-        self.0[index.0].runtime_value[index.1] = value;
-    }
-
     pub fn get_compiletime_value(&self, index: &(usize, usize)) -> Option<Expr> {
         Some(self.0.get(index.0)?.data.get(index.1)?.clone())
-    }
-
-    pub fn get_runtime_value(&self, index: &(usize, usize)) -> Option<Expr> {
-        Some(self.0.get(index.0)?.runtime_value.get(index.1)?.clone())
-    }
-
-    pub fn borrow_runtime_value(&self, index: (usize, usize)) -> &Expr {
-        &self.0[index.0].runtime_value[index.1]
     }
 
     pub fn get_symbol_value(&self, index: &(usize, usize)) -> Option<&Expr> {
@@ -567,7 +576,6 @@ impl Scope {
             parent,
             data: Vec::new(),
             types: Vec::new(),
-            runtime_value: Vec::new(),
             name: HashMap::new(),
             type_name: HashMap::new(),
             index: HashMap::new(),
@@ -602,7 +610,6 @@ impl Scope {
             ))
         } else {
             self.symbol_types.push(Self::initial_type(&value));
-            self.runtime_value.push(value.copy_to_runtime_data());
             self.data.push(value);
             let new_index = self.data.len() - 1;
             self.index.insert(name.to_string(), new_index);
@@ -641,7 +648,6 @@ impl Scope {
             }
         }
         self.data.truncate(symbols);
-        self.runtime_value.truncate(symbols);
         self.symbol_types.truncate(symbols);
 
         for slot in types..self.types.len() {

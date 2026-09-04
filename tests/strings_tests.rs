@@ -10,10 +10,10 @@
 
 use lift_lang::grammar;
 use lift_lang::symboltable::SymbolTable;
-use lift_lang::syntax::*;
+use lift_lang::value::Value;
 use std::process::Command;
 
-fn run(src: &str) -> Result<Expr, String> {
+fn run(src: &str) -> Result<Value, String> {
     let parser = grammar::ProgramParser::new();
     let mut ast = parser.parse(src).map_err(|e| format!("Parse error: {e}"))?;
     let mut symbols = SymbolTable::new();
@@ -24,42 +24,30 @@ fn run(src: &str) -> Result<Expr, String> {
             .collect::<Vec<_>>()
             .join("\n"));
     }
-    ast.interpret(&mut symbols, 0).map_err(|e| e.to_string())
+    ast.interpret(&symbols).map_err(|e| e.to_string())
 }
 
-fn eval(src: &str) -> Expr {
+fn eval(src: &str) -> Value {
     run(src).unwrap_or_else(|e| panic!("{src}: {e}"))
 }
 
 fn eval_str(src: &str) -> String {
     match eval(src) {
-        Expr::Literal {
-            value: LiteralData::Str(s),
-            ..
-        }
-        | Expr::RuntimeData(LiteralData::Str(s)) => s.to_string(),
+        Value::Str(s) => s.to_string(),
         other => panic!("{src}: expected a string, got {other:?}"),
     }
 }
 
 fn eval_int(src: &str) -> i64 {
     match eval(src) {
-        Expr::Literal {
-            value: LiteralData::Int(i),
-            ..
-        }
-        | Expr::RuntimeData(LiteralData::Int(i)) => i,
+        Value::Int(i) => i,
         other => panic!("{src}: expected an int, got {other:?}"),
     }
 }
 
 fn eval_bool(src: &str) -> bool {
     match eval(src) {
-        Expr::Literal {
-            value: LiteralData::Bool(b),
-            ..
-        }
-        | Expr::RuntimeData(LiteralData::Bool(b)) => b,
+        Value::Bool(b) => b,
         other => panic!("{src}: expected a bool, got {other:?}"),
     }
 }

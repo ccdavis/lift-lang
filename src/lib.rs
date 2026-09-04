@@ -10,6 +10,7 @@ pub mod runtime;
 pub mod semantic; // New modular semantic analysis
 pub mod symboltable;
 pub mod syntax;
+pub mod value;
 
 // Language Server Protocol implementation (optional). Reuses the parser and
 // semantic analyzer above to provide diagnostics and completion to editors.
