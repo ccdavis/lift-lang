@@ -203,4 +203,56 @@ mod tests {
             .expect("expected an immutable-assignment diagnostic");
         assert_eq!(covered(src, err), "x := 2");
     }
+
+    /// `1 + 'a'` is a `BinaryExpr`, which carries no span of its own. The
+    /// diagnostic must land on the `let` that contains it, not at 0:0.
+    #[test]
+    fn expression_error_falls_back_to_enclosing_let() {
+        let src = "let ok = 1;\nlet bad: Int = 1 + 'a';\noutput(ok)";
+        let d = diags(src);
+        let err = d
+            .iter()
+            .find(|d| d.message.contains("mismatch"))
+            .expect("expected a type-mismatch diagnostic");
+        assert_eq!(covered(src, err), "let bad: Int = 1 + 'a'");
+    }
+
+    /// An error in a function body with no closer location of its own lands
+    /// on the function header.
+    #[test]
+    fn error_inside_function_body_falls_back_to_the_function() {
+        let src = "let x = 1;\nfunction f(): Int { 1 + 'a' };\noutput(x)";
+        let d = diags(src);
+        let err = d
+            .iter()
+            .find(|d| d.message.contains("mismatch"))
+            .expect("expected a type-mismatch diagnostic");
+        assert_eq!(covered(src, err), "function f");
+    }
+
+    /// A call-argument error lands on the call, since arguments are not
+    /// spanned individually.
+    #[test]
+    fn call_argument_error_falls_back_to_the_call() {
+        let src = "function f(n: Int): Int { n };\nlet y = f(n: 1 + 'a');\noutput(y)";
+        let d = diags(src);
+        let err = d
+            .iter()
+            .find(|d| d.message.contains("mismatch"))
+            .expect("expected a type-mismatch diagnostic");
+        assert_eq!(covered(src, err), "f(n: 1 + 'a')");
+    }
+
+    /// Symbol-table errors (raised with no location) are placed at the
+    /// statement that triggered them.
+    #[test]
+    fn duplicate_definition_points_at_the_second_let() {
+        let src = "let x = 1;\nlet x = 2;\noutput(x)";
+        let d = diags(src);
+        let err = d
+            .iter()
+            .find(|d| d.message.contains("already defined"))
+            .expect("expected a duplicate-definition diagnostic");
+        assert_eq!(covered(src, err), "let x = 2");
+    }
 }

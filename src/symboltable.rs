@@ -425,13 +425,18 @@ impl SymbolTable {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for (scope_id, scope) in self.0.iter().enumerate() {
-            for (sym_id, name) in &scope.name {
+            // Walk symbols in definition order so the result is deterministic
+            // (`name` is a HashMap keyed by symbol id).
+            for sym_id in 0..scope.data.len() {
+                let Some(name) = scope.name.get(&sym_id) else {
+                    continue;
+                };
                 if name.contains('.') {
                     continue;
                 }
                 if seen.insert(name.clone()) {
                     let ty = self
-                        .get_symbol_type(&(scope_id, *sym_id))
+                        .get_symbol_type(&(scope_id, sym_id))
                         .unwrap_or(DataType::Unsolved);
                     out.push((name.clone(), ty));
                 }
@@ -450,7 +455,12 @@ impl SymbolTable {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for (scope_id, scope) in self.0.iter().enumerate() {
-            for (sym_id, name) in &scope.name {
+            // Walk symbols in definition order so the result is deterministic
+            // (`name` is a HashMap keyed by symbol id).
+            for sym_id in 0..scope.data.len() {
+                let Some(name) = scope.name.get(&sym_id) else {
+                    continue;
+                };
                 let Some((type_name, method_name)) = name.split_once('.') else {
                     continue;
                 };
@@ -459,7 +469,7 @@ impl SymbolTable {
                 }
                 if seen.insert(name.clone()) {
                     let ty = self
-                        .get_symbol_type(&(scope_id, *sym_id))
+                        .get_symbol_type(&(scope_id, sym_id))
                         .unwrap_or(DataType::Unsolved);
                     out.push((type_name.to_string(), method_name.to_string(), ty));
                 }

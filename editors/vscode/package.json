@@ -6,7 +6,7 @@
   "publisher": "lift-lang",
   "repository": {
     "type": "git",
-    "url": "https://github.com/colincdavis/lift-lang"
+    "url": "https://github.com/ccdavis/lift-lang"
   },
   "engines": {
     "vscode": "^1.84.0"

@@ -7,19 +7,23 @@
 # stall after the first message). Asserts a publishDiagnostics notification
 # comes back.
 #
-# Usage: cargo build --features lsp --bin lift-lsp && scripts/lsp_smoke.sh
+# Usage: cargo build --bin lift-lsp && scripts/lsp_smoke.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 BIN=target/debug/lift-lsp
-[ -x "$BIN" ] || { echo "build first: cargo build --features lsp --bin lift-lsp"; exit 1; }
+[ -x "$BIN" ] || { echo "build first: cargo build --bin lift-lsp"; exit 1; }
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
 
 # Write each JSON-RPC message as a Content-Length framed file.
-python3 - <<'PY'
-import json
+python3 - "$WORK" <<'PY'
+import json, sys
+work = sys.argv[1]
 def w(name, o):
     b = json.dumps(o).encode()
-    open(f"/tmp/lift_lsp_{name}.bin", "wb").write(
+    open(f"{work}/{name}.bin", "wb").write(
         b"Content-Length: %d\r\n\r\n%s" % (len(b), b))
 doc = "let z: Int = true;\noutput(z)"
 w("init",   {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"processId":None,"rootUri":None}})
@@ -29,12 +33,12 @@ w("shut",   {"jsonrpc":"2.0","id":2,"method":"shutdown"})
 w("exit",   {"jsonrpc":"2.0","method":"exit"})
 PY
 
-OUT=$(mktemp)
-{ cat /tmp/lift_lsp_init.bin;   sleep 0.4
-  cat /tmp/lift_lsp_inited.bin; sleep 0.4
-  cat /tmp/lift_lsp_open.bin;   sleep 1.5
-  cat /tmp/lift_lsp_shut.bin
-  cat /tmp/lift_lsp_exit.bin
+OUT="$WORK/out"
+{ cat "$WORK/init.bin";   sleep 0.4
+  cat "$WORK/inited.bin"; sleep 0.4
+  cat "$WORK/open.bin";   sleep 1.5
+  cat "$WORK/shut.bin"
+  cat "$WORK/exit.bin"
 } | timeout 15 "$BIN" > "$OUT" 2>/dev/null
 
 if tr -d '\r' < "$OUT" | grep -q '"method":"textDocument/publishDiagnostics"'; then

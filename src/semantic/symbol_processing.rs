@@ -26,17 +26,23 @@ pub fn add_symbols(
             // Programs use the current scope (usually 0)
             *environment = _current_scope_id;
 
+            // Errors raised without a location of their own (e.g. a duplicate
+            // definition from the symbol table) are placed at the statement
+            // that triggered them.
+
             // First pass: process all type definitions
             for e in body.iter_mut() {
                 if matches!(e, Expr::DefineType { .. }) {
-                    add_symbols(e, symbols, _current_scope_id)?;
+                    let span = e.span();
+                    add_symbols(e, symbols, _current_scope_id).map_err(|err| err.or_span(span))?;
                 }
             }
 
             // Second pass: process everything else
             for e in body.iter_mut() {
                 if !matches!(e, Expr::DefineType { .. }) {
-                    add_symbols(e, symbols, _current_scope_id)?;
+                    let span = e.span();
+                    add_symbols(e, symbols, _current_scope_id).map_err(|err| err.or_span(span))?;
                 }
             }
         }
@@ -60,7 +66,8 @@ pub fn add_symbols(
             let new_scope_id = symbols.create_scope(Some(_current_scope_id));
             *environment = new_scope_id;
             for e in body {
-                add_symbols(e, symbols, new_scope_id)?;
+                let span = e.span();
+                add_symbols(e, symbols, new_scope_id).map_err(|err| err.or_span(span))?;
             }
         }
         Expr::BinaryExpr {

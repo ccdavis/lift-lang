@@ -44,7 +44,7 @@ pub(crate) fn call(
             ));
         }
         for (i, arg) in args.iter().enumerate() {
-            let arg_type = typecheck(&arg.value, symbols, scope)?;
+            let arg_type = typecheck(&arg.value, symbols, scope).map_err(|e| e.or_span(*span))?;
             let expected = &fn_params[i];
             if !matches!(expected, DataType::Unsolved) && !types_compatible(expected, &arg_type) {
                 return Err(CompileError::typecheck(
@@ -103,7 +103,7 @@ pub(crate) fn call(
         }
 
         for (i, arg) in args.iter().enumerate() {
-            let arg_type = typecheck(&arg.value, symbols, scope)?;
+            let arg_type = typecheck(&arg.value, symbols, scope).map_err(|e| e.or_span(*span))?;
             let expected_type = &func.params[i].data_type;
             if !matches!(expected_type, DataType::Unsolved) {
                 // Resolve TypeRefs for proper compatibility checking
@@ -164,7 +164,7 @@ pub(crate) fn method_call(
         println!("DEBUG: typecheck MethodCall - receiver: {:?}", receiver);
     }
     // Type check the receiver
-    let receiver_type = typecheck(receiver, symbols, scope)?;
+    let receiver_type = typecheck(receiver, symbols, scope).map_err(|e| e.or_span(*span))?;
     if DEBUG {
         println!(
             "DEBUG: typecheck MethodCall - receiver_type: {:?}",
@@ -314,7 +314,7 @@ pub(crate) fn method_call(
         // Check explicit argument types (skip first param which is self)
         let param_offset = if func.receiver_type.is_some() { 1 } else { 0 };
         for (i, arg) in args.iter().enumerate() {
-            let arg_type = typecheck(&arg.value, symbols, scope)?;
+            let arg_type = typecheck(&arg.value, symbols, scope).map_err(|e| e.or_span(*span))?;
             let expected_type = &func.params[i + param_offset].data_type;
 
             // Resolve TypeRefs for comparison

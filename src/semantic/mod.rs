@@ -83,6 +83,19 @@ impl CompileError {
         self.span
     }
 
+    /// Use `fallback` as this error's location if it has none of its own.
+    ///
+    /// Most type errors are raised deep inside an expression whose node
+    /// carries no span. As the error propagates out, each enclosing construct
+    /// that does know its location offers it, so the diagnostic lands on the
+    /// statement containing the problem rather than at the start of the file.
+    pub fn or_span(mut self, fallback: Span) -> Self {
+        if self.span.is_none() {
+            self.span = fallback;
+        }
+        self
+    }
+
     pub fn message(&self) -> &str {
         &self.msg
     }

@@ -74,6 +74,26 @@ impl From<(usize, usize)> for Span {
     }
 }
 
+impl Expr {
+    /// The source span this node carries, or [`Span::NONE`] for node kinds the
+    /// grammar records no location for. Enclosing statements use this to give
+    /// a location to errors raised inside span-less sub-expressions (see
+    /// `CompileError::or_span`).
+    pub fn span(&self) -> Span {
+        match self {
+            Expr::Assign { span, .. }
+            | Expr::Variable { span, .. }
+            | Expr::Call { span, .. }
+            | Expr::MethodCall { span, .. }
+            | Expr::DefineFunction { span, .. }
+            | Expr::Let { span, .. }
+            | Expr::DefineType { span, .. }
+            | Expr::Index { span, .. } => *span,
+            _ => Span::NONE,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operator {
     Div,

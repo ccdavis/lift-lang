@@ -85,12 +85,14 @@ pub(crate) fn block(
     if body.is_empty() {
         Ok(DataType::Unsolved)
     } else {
-        // Type check all expressions
+        // Type check all expressions. An error from a span-less sub-expression
+        // is located at the statement that contains it.
         for expr in &body[..body.len() - 1] {
-            typecheck(expr, symbols, environment)?;
+            typecheck(expr, symbols, environment).map_err(|e| e.or_span(expr.span()))?;
         }
         // Return the type of the last expression
-        typecheck(&body[body.len() - 1], symbols, environment)
+        let last = &body[body.len() - 1];
+        typecheck(last, symbols, environment).map_err(|e| e.or_span(last.span()))
     }
 }
 
@@ -102,7 +104,7 @@ pub(crate) fn program(
     symbols: &SymbolTable,
 ) -> Result<DataType, CompileError> {
     for expr in body {
-        typecheck(expr, symbols, environment)?;
+        typecheck(expr, symbols, environment).map_err(|e| e.or_span(expr.span()))?;
     }
     Ok(DataType::Unsolved)
 }

@@ -209,7 +209,7 @@ pub(crate) fn let_expr(
             }
             _ => {
                 // For non-empty values, check type compatibility
-                let value_type = typecheck(value, symbols, scope)?;
+                let value_type = typecheck(value, symbols, scope).map_err(|e| e.or_span(*span))?;
                 if !types_compatible_with_resolution(&resolved_type, &value_type, symbols, scope)? {
                     return Err(CompileError::typecheck(
                             &format!("Type annotation mismatch for {var_name}: expected {:?}, got {value_type:?}", resolved_type),
@@ -224,7 +224,7 @@ pub(crate) fn let_expr(
         // First try to infer using determine_type_with_symbols which handles special cases
         if let Some(_inferred_type) = determine_type_with_symbols(value, symbols, scope) {
             // Then verify with full typecheck
-            let value_type = typecheck(value, symbols, scope)?;
+            let value_type = typecheck(value, symbols, scope).map_err(|e| e.or_span(*span))?;
             if !matches!(value_type, DataType::Unsolved) {
                 Ok(value_type)
             } else {
@@ -264,7 +264,7 @@ pub(crate) fn assign(
             ));
     }
 
-    let value_type = typecheck(value, symbols, scope)?;
+    let value_type = typecheck(value, symbols, scope).map_err(|e| e.or_span(*span))?;
     if let Some(var_type) = symbols.get_symbol_type(index) {
         if types_compatible(&var_type, &value_type) {
             Ok(value_type)
