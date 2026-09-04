@@ -1,501 +1,413 @@
 # Lift Language Syntax Reference (BNF)
 
-This document provides a formal description of the Lift programming language syntax using Backus-Naur Form (BNF) notation.
+A formal description of Lift's syntax, derived from the LALRPOP grammar in
+`src/grammar.lalrpop`, which is the authoritative definition. The meaning of
+the constructs is fixed in [SEMANTICS.md](SEMANTICS.md).
 
-## Notation Conventions
+## Notation
 
-- `<name>` - Non-terminal symbol (a syntax rule)
-- `"text"` - Terminal symbol (literal text)
-- `|` - Alternative (OR)
-- `[ ]` - Optional (zero or one occurrence)
-- `{ }` - Repetition (zero or more occurrences)
-- `( )` - Grouping
-- `/* comment */` - Explanatory comment
-
----
-
-## Program Structure
-
-```bnf
-<program> ::= <expression> { ";" <expression> }
-
-<expression> ::= <block>
-               | <type-definition>
-               | <output-call>
-               | <len-call>
-               | <if-expression>
-               | <while-loop>
-               | <let-binding>
-               | <function-definition>
-               | <lambda>
-               | <assignment>
-               | <logic-or>
-```
+- `<name>` — non-terminal
+- `"text"` — terminal (literal text)
+- `|` — alternative
+- `[ ]` — optional (zero or one)
+- `{ }` — repetition (zero or more)
+- `( )` — grouping
+- `/* … */` — explanatory comment
 
 ---
 
-## Blocks and Scopes
+## Program structure
 
 ```bnf
-<block> ::= "{" <expression> { ";" <expression> } "}"
+<program> ::= [ <statement> { ";" <statement> } [ ";" ] ]
+
+<statement> ::= <block>
+              | <type-definition>
+              | <output-call>
+              | <len-call>
+              | <if-expression>
+              | <while-loop>
+              | <let-binding>
+              | <function-definition>
+              | <lambda>
+              | <assignment>
+              | <expression>
 ```
 
-**Note:** The last expression in a block is its return value (if not followed by semicolon).
+Semicolons **separate** statements. A trailing `;` is allowed; two in a row
+are not. A program may be empty. The value of a program or block is the value
+of its last statement; a trailing `;` makes it `Unit`.
 
----
-
-## Type System
-
-### Type Definitions
-
-```bnf
-<type-definition> ::= "type" <identifier> "=" <type-spec>
-
-<type-spec> ::= <simple-type>
-              | <range-type>
-              | <collection-type>
-              | <enum-type>
-              | <struct-type>
-
-<simple-type> ::= <data-type>
-                | <identifier>  /* type alias reference */
-
-<range-type> ::= <int-literal> "to" <int-literal>
-               | <str-literal> "to" <str-literal>
-
-<collection-type> ::= "List" "of" <data-type>
-                    | "Map" "of" <data-type> "to" <data-type>
-                    | "Set" "of" <data-type>
-
-<enum-type> ::= "(" <identifier> { "," <identifier> } ")"
-
-<struct-type> ::= "struct" "(" <parameter> { "," <parameter> } ")"
-```
-
-### Data Types
+Every alternative of `<statement>` is an expression in the sense that it has
+a value (possibly `Unit`) and can be bound with `let`, passed as an argument,
+or placed in a list. But only `<expression>` (the operator grammar below) can
+appear *bare* as an operand of an operator: to use `if`, `while`, `let`,
+`output`, `len`, `Lambda`, a block or a definition as an operand, parenthesise
+it — `1 + (if c { 1 } else { 2 })`, `i < (len(xs))`.
 
 ```bnf
-<data-type> ::= "Int"
-              | "Flt"
-              | "Str"
-              | "Bool"
-              | "List of" <data-type>
-              | "Map of" <data-type> "to" <data-type>
-              | <identifier>  /* custom type reference */
-
-<type-annotation> ::= ":" <data-type>
+<block> ::= "{" [ <statement> { ";" <statement> } [ ";" ] ] "}"
 ```
 
 ---
 
-## Variables and Assignment
-
-### Variable Declarations
+## Types
 
 ```bnf
-<let-binding> ::= "let" <identifier> [ <type-annotation> ] "=" <expression>
-                | "let" "var" <identifier> [ <type-annotation> ] "=" <expression>
+<type> ::= "Int" | "Flt" | "Str" | "Bool" | "Unit" | "Range"
+         | "List" "of" <type>
+         | "Map" "of" <type> "to" <type>
+         | "Fn" "(" [ <type> { "," <type> } ] ")" ":" <type>
+         | <identifier>                      /* a struct or alias name */
+
+<type-definition> ::= "type" <identifier> "=" <type>
+                    | "type" <identifier> "=" "struct" "(" [ <parameter> { "," <parameter> } ] ")"
 ```
 
-**Examples:**
+`type Name = T` declares an alias; `type Name = struct(...)` declares a
+nominal struct type (a struct with the same fields under another name is a
+different type). Map key types are restricted to `Int`, `Str` and `Bool` by
+the checker. A `Range` value is written with `..` (below) and has type
+`Range`; a function type `Fn(Int, Str): Bool` lists parameter types only.
+
 ```lift
-let x = 5                    /* immutable, type inferred */
-let y: Int = 10              /* immutable, explicit type */
-let var count = 0            /* mutable */
-let var name: Str = 'Alice'  /* mutable, explicit type */
+type Age = Int;
+type Names = List of Str;
+type Registry = Map of Str to Age;
+type Point = struct(x: Int, y: Int);
+type Op = Fn(Int, Int): Int;
 ```
-
-### Assignment
-
-```bnf
-<assignment> ::= <identifier> ":=" <expression>
-               | <expression> "." <identifier> ":=" <expression>  /* field assignment */
-```
-
-**Note:** Assignment only works on mutable variables (declared with `let var`).
 
 ---
 
-## Control Flow
+## Variables and assignment
 
-### If-Else Expressions
+```bnf
+<let-binding> ::= "let" [ "var" ] <identifier> [ ":" <type> ] "=" <statement>
+
+<assignment> ::= <identifier> ":=" <statement>                       /* variable */
+               | <identifier> "." <identifier> ":=" <statement>      /* field of a struct variable */
+```
+
+`let` bindings are immutable; `let var` bindings may be reassigned with
+`:=`, whose value is `Unit`. The grammar accepts any postfix expression
+before the `.` of a field assignment, but the checker only allows a plain
+variable (`p.x := 1`; `a.b.c := 1` and `f().x := 1` are errors), and the
+variable must be a `let var`.
+
+```lift
+let x = 5;
+let y: Flt = 2.5;
+let var count = 0;
+count := count + 1
+```
+
+---
+
+## Control flow
 
 ```bnf
 <if-expression> ::= "if" <expression> <block> [ <else-part> ]
 
 <else-part> ::= "else" "if" <expression> <block> [ <else-part> ]
               | "else" <block>
-```
 
-**Examples:**
-```lift
-if x > 10 { 'big' } else { 'small' }
-
-if score >= 90 { 'A' }
-else if score >= 80 { 'B' }
-else if score >= 70 { 'C' }
-else { 'F' }
-```
-
-### While Loops
-
-```bnf
 <while-loop> ::= "while" <expression> <block>
 ```
 
-**Example:**
+The condition is an `<expression>` (an operator expression: it may not itself
+be a bare `let`, `if`, block, etc.). `else if` is parsed as an `if` nested in
+the `else`. An `if` without `else` has type `Unit`, and its branch must be
+`Unit` too. `while` always has type `Unit`.
+
 ```lift
-while x < 10 {
-    x := x + 1
-}
+let score = 85;  let ready = true;  let var i = 0;  let n = 3;
+let grade = if score >= 90 { 'A' } else if score >= 80 { 'B' } else { 'C' };
+if ready { output('go') };
+while i < n { i := i + 1 };
+output(grade, i)
+```
+
+```
+'go'
+'B' 3
 ```
 
 ---
 
 ## Functions
 
-### Function Definitions
-
 ```bnf
-<function-definition> ::= "function" <identifier> "(" <parameter-list> ")" <type-annotation> <block>
-                        | "function" <type-name> "." <identifier> "(" <parameter-list> ")" <type-annotation> <block>
+<function-definition> ::= "function" <identifier> <signature> <block>
+                        | "function" <type-name> "." <identifier> <signature> <block>   /* method */
 
-<parameter-list> ::= [ <parameter> { "," <parameter> } ]
+<signature> ::= "(" [ <parameter> { "," <parameter> } ] ")" ":" <type>
 
-<parameter> ::= <identifier> <type-annotation>
-              | "cpy" <identifier> <type-annotation>
+<parameter> ::= [ "cpy" ] <identifier> ":" <type>
+
+<lambda> ::= "Lambda" <signature> <block>
+
+<type-name> ::= "Str" | "Int" | "Flt" | "Bool" | "List" | "Map" | "Range" | <identifier>
 ```
 
-**Examples:**
+A method body uses `self` implicitly; declaring a `self` parameter is an
+error. A method name must be an identifier, so it cannot be a reserved word
+(`function Str.len()` does not parse). The return type is always written.
+`cpy` marks a parameter whose binding is mutable inside the function.
+
 ```lift
-/* Regular function */
-function add(x: Int, y: Int): Int {
-    x + y
-}
-
-/* Method on a type */
-function Str.exclaim(): Str {
-    self + '!'
-}
-
-/* Function with mutable parameter */
-function increment(cpy x: Int): Int {
-    x := x + 1;
-    x
-}
+function add(x: Int, y: Int): Int { x + y };
+function Str.exclaim(): Str { self + '!' };
+function increment(cpy x: Int): Int { x := x + 1; x };
+let square = Lambda(n: Int): Int { n * n }
 ```
 
-### Lambda Expressions
+### Calls
 
 ```bnf
-<lambda> ::= "Lambda" "(" <parameter-list> ")" <type-annotation> <block>
+<call> ::= <identifier> "(" [ <keyword-arg> { "," <keyword-arg> } ] ")"
+
+<keyword-arg> ::= <identifier> ":" <statement>
 ```
 
-### Function Calls
+Every argument is written `name: value`. For a named function or method the
+names are matched to the parameters (unknown, duplicate and missing names
+are errors, order is free); for a call through an `Fn`-typed variable or
+parameter the names are ignored and arguments bind by position. A call target
+is always a single identifier: `xs[0](...)` and `f()(...)` do not parse. The
+same syntax builds a struct value when the identifier names a struct type;
+the checker tells the two apart.
 
-```bnf
-<function-call> ::= <identifier> "(" <argument-list> ")"
-
-<argument-list> ::= [ <keyword-arg> { "," <keyword-arg> } ]
-
-<keyword-arg> ::= <identifier> ":" <expression>
-```
-
-**Example:**
 ```lift
-add(x: 5, y: 3)
+function add(x: Int, y: Int): Int { x + y };
+type Point = struct(x: Int, y: Int);
+let square = Lambda(n: Int): Int { n * n };
+output(add(y: 3, x: 5), Point(x: 1, y: 2), square(n: 4))
+```
+
+```
+8 Point { x: 1, y: 2 } 16
 ```
 
 ---
 
-## Built-in Functions
+## Built-in functions
 
 ```bnf
-<output-call> ::= "output" "(" <expression> { "," <expression> } ")"
+<output-call> ::= "output" "(" [ <statement> { "," <statement> } ] ")"
 
-<len-call> ::= "len" "(" <expression> ")"
+<len-call> ::= "len" "(" <statement> ")"
 ```
 
-**Examples:**
-```lift
-output('Hello, World!')
-output(x, y, z)
-
-let length = len('hello')
-let count = len([1, 2, 3])
-```
+`output` prints its arguments separated by single spaces (strings in single
+quotes) followed by a newline, and has type `Unit`; `output()` prints an
+empty line. `len` accepts a `Str` (characters), a `List` or a `Map` and has
+type `Int`. Both are keywords, so they are statement-level forms — see the
+note under *Program structure*.
 
 ---
 
 ## Expressions
 
-### Logical Expressions
+The operator grammar, lowest precedence first.
 
 ```bnf
-<logic-or> ::= <logic-and> { "or" <logic-and> }
+<expression> ::= <logic-or>
 
-<logic-and> ::= <logic-not> { "and" <logic-not> }
+<logic-or>   ::= <logic-and> { "or" <logic-and> }
+<logic-and>  ::= <logic-not> { "and" <logic-not> }
+<logic-not>  ::= "not" <logic-not> | <equality>
+<equality>   ::= <comparison> { ( "=" | "<>" ) <comparison> }
+<comparison> ::= <range> { ( ">" | ">=" | "<" | "<=" ) <range> }
+<range>      ::= <arithmetic> [ ".." <arithmetic> ]
+<arithmetic> ::= <term> { ( "+" | "-" ) <term> }
+<term>       ::= <unary> { ( "*" | "/" ) <unary> }
+<unary>      ::= "-" <unary> | <postfix>
 
-<logic-not> ::= "not" <logic-not>
-              | <equality>
-```
-
-### Comparison Expressions
-
-```bnf
-<equality> ::= <comparison> { <equality-op> <comparison> }
-
-<equality-op> ::= "="   /* equal */
-                | "<>"  /* not equal */
-
-<comparison> ::= <range> { <comparison-op> <range> }
-
-<comparison-op> ::= ">"   /* greater than */
-                  | ">="  /* greater than or equal */
-                  | "<"   /* less than */
-                  | "<="  /* less than or equal */
-```
-
-### Range Expressions
-
-```bnf
-<range> ::= <arithmetic> [ ".." <arithmetic> ]
-```
-
-**Example:**
-```lift
-let r = 1..10
-```
-
-### Arithmetic Expressions
-
-```bnf
-<arithmetic> ::= <term> { <add-op> <term> }
-
-<add-op> ::= "+" | "-"
-
-<term> ::= <factor> { <mul-op> <factor> }
-
-<mul-op> ::= "*" | "/"
-
-<factor> ::= "-" <factor>  /* unary negation */
-           | <postfix>
-```
-
-### Postfix Expressions
-
-```bnf
 <postfix> ::= <atom> { <postfix-op> }
+<postfix-op> ::= "[" <statement> "]"                                   /* indexing */
+               | "." <identifier> "(" [ <keyword-arg> { "," <keyword-arg> } ] ")"   /* method call */
+               | "." <identifier>                                      /* field access */
 
-<postfix-op> ::= "[" <expression> "]"  /* indexing */
-               | "." <identifier> "(" <argument-list> ")"  /* method call */
-               | "." <identifier>  /* field access */
-```
-
-**Examples:**
-```lift
-myList[0]
-myMap['key']
-'hello'.upper()
-person.name
-```
-
----
-
-## Literals and Atoms
-
-### Atom Expressions
-
-```bnf
-<atom> ::= "(" <expression> ")"
+<atom> ::= "(" <statement> ")"
          | <literal>
          | <list-literal>
          | <map-literal>
-         | <function-call>
-         | <struct-literal>
-         | <variable>
-
-<variable> ::= <identifier>
+         | <call>
+         | <identifier>
 ```
 
-### Literals
+Notes:
 
-```bnf
-<literal> ::= <int-literal>
-            | <flt-literal>
-            | <str-literal>
-            | <bool-literal>
-
-<int-literal> ::= <digit> { <digit> }
-
-<flt-literal> ::= <digit> { <digit> } "." <digit> { <digit> }
-
-<str-literal> ::= "'" { <any-char-except-quote> } "'"
-
-<bool-literal> ::= "true" | "false"
-```
-
-### Collection Literals
-
-```bnf
-<list-literal> ::= "[" [ <expression> { "," <expression> } ] "]"
-
-<map-literal> ::= "#" "{" [ <map-pair> { "," <map-pair> } ] "}"
-
-<map-pair> ::= <literal> ":" <expression>
-```
-
-**Examples:**
-```lift
-let nums = [1, 2, 3, 4, 5]
-let empty: List of Int = []
-
-let ages = #{'Alice': 25, 'Bob': 30}
-let scores = #{1: 100, 2: 95, 3: 87}
-```
-
-### Struct Literals
-
-```bnf
-<struct-literal> ::= <identifier> "(" <argument-list> ")"
-```
-
-**Note:** Struct literals use the same syntax as function calls. The semantic analyzer distinguishes them based on whether the identifier is a type or function name.
-
-**Example:**
-```lift
-type Person = struct (name: Str, age: Int)
-
-let alice = Person(name: 'Alice', age: 30)
-```
-
----
-
-## Lexical Elements
-
-### Identifiers
-
-```bnf
-<identifier> ::= <letter> { <letter> | <digit> | "_" | "-" }
-
-<letter> ::= "a" | "b" | ... | "z" | "A" | "B" | ... | "Z"
-
-<digit> ::= "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
-```
-
-### Type Names
-
-```bnf
-<type-name> ::= "Str" | "Int" | "Flt" | "Bool" | "List" | "Map" | "Range" | <identifier>
-```
-
-### Comments
-
-```bnf
-<line-comment> ::= "//" { <any-char-except-newline> } <newline>
-
-<block-comment> ::= "/*" { <any-char> } "*/"
-```
-
-**Examples:**
-```lift
-// This is a line comment
-
-/* This is a
-   block comment */
-
-let x = 42; // Inline comment
-```
-
----
-
-## Operator Precedence
-
-From highest to lowest precedence:
-
-1. **Postfix operators** - `[]` (indexing), `.` (field access, method call)
-2. **Unary operators** - `-` (negation), `not`
-3. **Multiplicative** - `*`, `/`
-4. **Additive** - `+`, `-`
-5. **Range** - `..`
-6. **Comparison** - `>`, `>=`, `<`, `<=`
-7. **Equality** - `=`, `<>`
-8. **Logical AND** - `and`
-9. **Logical OR** - `or`
-10. **Assignment** - `:=`
-
----
-
-## Keywords
-
-Reserved words in Lift:
-
-```
-and          Bool         cpy          else         false
-Flt          function     if           Int          Lambda
-len          let          List         Map          not
-of           or           output       Range        Set
-Str          struct       to           true         type
-var          while
-```
-
----
-
-## Whitespace and Formatting
-
-- Whitespace (spaces, tabs, newlines) is ignored except as token separators
-- Semicolons (`;`) separate expressions within blocks or programs
-- The last expression in a block without a trailing semicolon is the block's value
-- A semicolon after the last expression makes the block return Unit `()`
-
----
-
-## Complete Example
+- `not` sits **between** `and` and equality, so `not 1 = 1` parses as
+  `not (1 = 1)`, and `not a and b` as `(not a) and b`.
+- `..` is non-associative and its operands are arithmetic expressions:
+  `1 + 2 .. 3 + 4` is `3..7`; `(1..2)..3` is a type error.
+- Unary minus binds tighter than `*`: `-2 * 3` is `(-2) * 3`. A minus in
+  front of a numeric literal is folded into the literal.
+- Binary operators are left-associative: `10 - 2 - 3` is `5`.
+- Parenthesising a `<statement>` is what lets statement-level forms appear
+  inside expressions.
 
 ```lift
-// Type definition
+type Person = struct(name: Str);
+let myList = [10, 20];  let myMap = #{'key': 'value'};  let person = Person(name: 'Ann');
+output(myList[0], myMap['key'], 'hello'.upper().replace(old: 'E', new: '3'), person.name, (len(myList)) * 2)
+```
+
+```
+10 'value' 'H3LLO' 'Ann' 4
+```
+
+---
+
+## Literals
+
+```bnf
+<literal> ::= <int-literal> | <flt-literal> | <str-literal> | "true" | "false"
+
+<int-literal> ::= <digit> { <digit> }                       /* must fit a signed 64-bit integer */
+<flt-literal> ::= <digit> { <digit> } "." <digit> { <digit> } /* no exponent form */
+<str-literal> ::= "'" { <str-char> } "'"
+<str-char>    ::= any character except "'" and "\"
+                | "\'" | "\\" | "\n" | "\t"
+```
+
+A string literal keeps everything between its quotes except that the four
+escapes above stand for a quote, a backslash, a newline and a tab. Any other
+backslash sequence is a parse error ("unknown escape sequence"). Strings are
+UTF-8 and `len`/`substring` count characters. Negative numbers are written
+with the unary minus.
+
+```bnf
+<list-literal> ::= "[" [ <statement> { "," <statement> } [ "," ] ] "]"
+
+<map-literal>  ::= "#" "{" [ <map-pair> { "," <map-pair> } [ "," ] ] "}"
+<map-pair>     ::= <map-key> ":" <statement>
+<map-key>      ::= <int-literal> | <str-literal> | "true" | "false"
+```
+
+List and map literals (and argument and parameter lists) accept a trailing
+comma. Map keys are literals only; a `Flt` key is a parse error. Empty
+literals need a type annotation on the binding.
+
+```lift
+let nums = [1, 2, 3];
+let empty: List of Int = [];
+let ages = #{'Alice': 25, 'Bob': 30};
+let flags = #{true: 'on', false: 'off'}
+```
+
+---
+
+## Lexical elements
+
+```bnf
+<identifier> ::= ( <letter> | "_" ) { <letter> | <digit> | "_" }
+<letter>     ::= "a" … "z" | "A" … "Z"                         /* ASCII only */
+<digit>      ::= "0" … "9"
+
+<line-comment>  ::= "//" { any character except newline }
+<block-comment> ::= "/*" { any character } "*/"                /* not nested */
+```
+
+Whitespace and comments are skipped between tokens. Identifiers are matched
+by `[a-zA-Z_][a-zA-Z0-9_]*`; `self` is an ordinary identifier that methods
+bind implicitly.
+
+### Reserved words
+
+Every literal keyword of the grammar is reserved and cannot be used as an
+identifier, a method name or a field name:
+
+```
+and     Bool    cpy     else    false   Flt     Fn      function
+if      Int     Lambda  len     let     List    Map     not
+of      or      output  Range   Str     struct  to      true
+type    Unit    var     while
+```
+
+---
+
+## Operator precedence
+
+From lowest to highest:
+
+| Level | Operators | Associativity |
+|---|---|---|
+| 1 | `:=` (assignment) | — (statement form) |
+| 2 | `or` | left |
+| 3 | `and` | left |
+| 4 | `not` | prefix |
+| 5 | `=` `<>` | left |
+| 6 | `<` `<=` `>` `>=` | left |
+| 7 | `..` | none |
+| 8 | `+` `-` | left |
+| 9 | `*` `/` | left |
+| 10 | unary `-` | prefix |
+| 11 | `[ ]` `.field` `.method( )` | postfix |
+
+---
+
+## Complete example
+
+```lift
+// Type definitions
 type Age = Int;
-type Person = struct (name: Str, age: Age);
+type Person = struct(name: Str, age: Age);
 
-// Function definition
-function greet(person: Person): Str {
-    'Hello, ' + person.name + '!'
+// A method on the struct and a function that uses it
+function Person.greeting(): Str {
+    'Hello, ' + self.name + '!'
 };
 
-// Variable declarations
+function is_adult(person: Person): Bool {
+    person.age >= 18
+};
+
+// Variables
 let alice = Person(name: 'Alice', age: 30);
 let var count = 0;
 
-// Control flow
-if alice.age >= 18 {
-    output('Adult');
-    count := count + 1
-} else {
-    output('Minor')
-};
+// Control flow: an if with a value, and one used as a statement
+let status = if is_adult(person: alice) { 'adult' } else { 'minor' };
+output(alice.greeting(), status);
+if count = 0 { count := count + 1 };
 
-// While loop
-while count < 5 {
+// A while loop
+while count < 3 {
     output(count);
     count := count + 1
 };
 
-// Collections
+// Collections and methods
 let numbers = [1, 2, 3, 4, 5];
-let firstThree = numbers.slice(start: 0, end: 3);
-output(firstThree);
+output(numbers.slice(start: 0, end: 3), numbers.reverse().first());
 
-// Map
-let config = #{'debug': true, 'port': 8080};
+let config = #{'debug': true, 'verbose': false};
 if config.contains_key(key: 'debug') {
     output('Debug mode enabled')
-}
+};
+
+/* Ranges and lambdas */
+let r = 1..(len(numbers));
+let square = Lambda(n: Int): Int { n * n };
+output(r, square(n: 6))
+```
+
+```
+'Hello, Alice!' 'adult'
+1
+2
+[1,2,3] 5
+'Debug mode enabled'
+1..5 36
 ```
 
 ---
 
-## See Also
+## See also
 
-- [CLAUDE.md](../CLAUDE.md) - Complete language guide with detailed explanations
-- [README.md](../README.md) - Getting started guide
-- [FEATURE_RECOMMENDATIONS.md](FEATURE_RECOMMENDATIONS.md) - Planned language features
+- [SEMANTICS.md](SEMANTICS.md) — what the constructs mean; the rules both backends implement.
+- [../CLAUDE.md](../CLAUDE.md) — concise language reference with the built-in method table.
+- [../README.md](../README.md) — getting started.

@@ -28,7 +28,8 @@ this folder to
 `${XDG_DATA_HOME:-~/.local/share}/nvim/site/pack/lift/start/lift`.
 
 Make sure `lift-lsp` is on your `PATH` (`cargo install --path .` or
-`./install.sh --bins`).
+`./install.sh --bins`). If it is not found, the plugin says so once when you
+open a `.lt` file.
 
 ### Manual / plugin-manager
 
@@ -40,6 +41,15 @@ Point your runtimepath at this directory. With **lazy.nvim**:
 
 You still need the parser built once (`./install.sh --neovim`, which fills in
 `parser/lift.so` and `queries/lift/highlights.scm`).
+
+## What the plugin does
+
+`ftdetect/lift.lua` maps the `.lt` extension to the `lift` filetype.
+`ftplugin/lift.lua` runs for each Lift buffer: it starts (or reuses) an LSP
+client named `lift-lsp` with the root at the nearest `.git` directory (or the
+current directory), and calls `vim.treesitter.start()` for highlighting,
+reporting once if the parser is missing or built against another tree-sitter
+ABI. The server's behaviour is documented in [`docs/LSP.md`](../../docs/LSP.md).
 
 ## nvim-treesitter fallback
 
@@ -60,3 +70,8 @@ parsers.lift = {
 Then copy `tree-sitter-lift/queries/highlights.scm` to
 `queries/lift/highlights.scm` on your runtimepath (the installer already does
 this here).
+
+## Testing the server
+
+The language server is tested without an editor: `cargo test --test lsp_tests`
+from the repo root drives it over an in-memory LSP transport.

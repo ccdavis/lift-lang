@@ -1,731 +1,462 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for Claude Code (claude.ai/code) when working in this repository.
+Lift is a small statically typed, expression-based language with a
+tree-walking interpreter, a Cranelift JIT compiler and a language server, all
+in one Rust crate. The language rules both backends implement are pinned in
+`docs/SEMANTICS.md`; the grammar is `src/grammar.lalrpop`. When a document
+and the code disagree, the code wins — fix the document.
 
-## Development Commands
+## Development commands
 
 ```bash
-# Build the project
-cargo build
-
-# Build in release mode
+cargo build                      # debug build: target/debug/lift-lang and lift-lsp
 cargo build --release
+cargo run                        # REPL (interpreter)
+cargo run -- prog.lt             # run a program with the interpreter
+cargo run -- --compile prog.lt   # run it with the JIT (-c also works)
+cargo build --no-default-features   # interpreter + JIT only, no language server
+cargo build --bin lift-lsp       # the language server (the `lsp` feature is on by default)
+cargo install --path .           # installs lift-lang and lift-lsp into ~/.cargo/bin
 
-# Run the REPL
-cargo run
+cargo test                       # unit tests, integration tests, LSP transport tests
+cargo test --test typecheck_tests         # one test binary (also interpreter_tests, strings_tests, jit_cli_tests, lsp_tests)
+cargo test name_substring        # one test or a group
 
-# Run with a source file
-cargo run -- test.lt
+scripts/validate_compiler.sh              # every tests/*.lt under both backends; they must agree
+scripts/validate_compiler.sh tests/x.lt   # one program
+UPDATE_EXPECTED=1 scripts/validate_compiler.sh   # (re)write tests/expected/NAME.out from the interpreter
 
-# Run all tests
-cargo test
+cargo fmt --all --check                          # as CI runs it
+cargo clippy --all-targets -- -D warnings        # as CI runs it
 
-# Run a specific test
-cargo test test_name
-
-# Run interpreter tests
-cargo test test_interpreter
-
-# Run type checking tests
-cargo test test_typecheck
-
-# Format code
-cargo fmt
-
-# Run linter
-cargo clippy
-
-# Check code without building
-cargo check
-
-# Build the language server (the `lsp` feature is on by default, so this is
-# also built by a plain `cargo build` / `cargo install --path .`)
-cargo build --bin lift-lsp
-
-# Exercise the language server end to end (in-process, over the LSP transport)
-cargo test --test lsp_tests
-
-# Interpreter/JIT-only build without the LSP dependencies (tokio, tower-lsp)
-cargo build --no-default-features
+scripts/valgrind_check.sh tests/test_refcount_basic.lt   # leak check of the JIT (release build)
+LIFT_BINARY=target/release/lift-lang scripts/valgrind_check.sh FILE.lt
+scripts/benchmark_mandelbrot.sh             # Python / Ruby / interpreter / JIT, progress on stderr
+scripts/benchmark_mandelbrot_500.sh [RUNS]  # C / Go / JIT / interpreter / Python at 1000x1000
 ```
 
-## Architecture Overview
+CI (`.github/workflows/ci.yml`) runs, on stable Rust: `cargo fmt --all
+--check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`,
+`scripts/validate_compiler.sh`, `cargo build --no-default-features`, and
+valgrind (via `scripts/valgrind_check.sh`) on three compiled programs,
+requiring zero errors and zero bytes definitely lost. The toolchain is pinned
+to `stable` with `rustfmt` and `clippy` in `rust-toolchain.toml`;
+`Cargo.toml` states `rust-version = "1.85"`.
 
-Lift is a statically-typed, expression-based programming language that can be both interpreted and compiled. It uses a tree-walking interpreter and LALRPOP parser generator.
+## Architecture
 
-### Core Components
+Pipeline: **parser → single-pass checker → interpreter or JIT**. The language
+server runs the first two stages on editor buffers.
 
-1. **Parser Pipeline**
-   - `src/grammar.lalrpop`: LALRPOP grammar definition that generates the parser
-   - `build.rs`: Build script that invokes LALRPOP to generate `grammar.rs`
-   - Parser produces AST nodes defined in `syntax.rs`
+### Front end
 
-2. **AST and Type System** (`src/syntax.rs`)
-   - Central `Expr` enum defines all expression types
-   - `DataType` enum represents the type system (Int, Flt, Str, Bool, List, Map, Range, Unsolved)
-   - `LiteralData` for literal values
-   - Operators defined with proper precedence
+- `src/grammar.lalrpop` — the LALRPOP grammar. `build.rs` generates the
+  parser at build time (`lalrpop` is a build dependency; only `lalrpop-util`
+  is needed at run time). Every node records its byte range as `Span(l, r)`.
+- `src/syntax.rs` — the AST (`Expr`), the type language (`DataType`: `Unit`,
+  `Range`, `Str`, `Int`, `Flt`, `Bool`, `Map`, `List`, `Struct`, `TypeRef`,
+  `Fn`, plus `Unsolved` during checking), literals, and `BuiltinMethod::ALL`,
+  the single table of built-in methods (completion reads it too). `Span::eq`
+  is deliberately always true; compare spans with `same_range`.
+- `src/semantic/` — `analyze` (reached through `Expr::prepare`) walks the
+  program **once**: it creates scopes, declares symbols, binds every
+  `Variable`/`Call`/`MethodCall`/`Assign` to a symbol index `(scope, slot)`,
+  and infers and checks types in the same visit. Checked types are written
+  back into the symbol table and into `Let`/`ListLiteral`/`MapLiteral` nodes
+  for the backends. Errors are `CompileError` values with a kind (`Parse`,
+  `Structure`, `Name`, `TypeCheck`, `Codegen`), a span and a message; they are
+  collected per statement (a failing statement is reported, the next one is
+  still checked) and a use of a symbol whose definition failed produces a
+  *silent* error so one mistake is reported once. `display_with_source`
+  renders `Kind: line L, col C: message`. Type aliases resolve through
+  `resolve_type` (any depth; a cycle is an error); methods are looked up
+  through `method_namespace` (alias names first, then the built-in namespace
+  of the underlying type).
+- `src/symboltable.rs` — nested scopes, symbol types and indices, the
+  built-in method signatures (`add_builtins`), and `checkpoint`/`rollback` so
+  the REPL can discard a statement that failed analysis.
 
-3. **Interpreter** (`src/interpreter.rs`)
-   - Tree-walking interpreter that evaluates `Expr` nodes
-   - `interpret()` method on `Expr` is the main entry point
-   - Handles runtime values and operations
-   - Variable scoping through environment passing
-   - Supports logical operators (And, Or)
-   - Handles Unit expressions
+### Interpreter (`src/interpreter.rs`, `src/value.rs`)
 
-4. **Type Checking** (`src/semantic_analysis.rs`)
-   - **FULLY IMPLEMENTED** - Type checking for all expression types
-   - Strict type checking suitable for compiled language
-   - Type inference from literal values
-   - `typecheck()` performs semantic analysis
-   - `determine_type()` for type inference
-   - No Unsolved types allowed in operations
+Runtime values are `Value`s: `Int`, `Flt`, `Bool`, `Str(Rc<str>)`,
+`List(Rc<Vec<Value>>)`, `Map(Rc<BTreeMap<KeyData, Value>>)` (entries in key
+order), `Struct(Rc<StructValue>)` (fields in a `RefCell`, so field assignment
+is visible through every binding that shares the struct), `Range(i64, i64)`,
+`Fn(Rc<Closure>)` and `Unit`. Each scope entry (a block, or a call for its
+parameters and locals) creates a `Frame` with one slot per symbol, chained to
+the frame of the *lexically* enclosing scope — a call's frame is chained to
+the closure's defining environment, not the caller's — which gives lexical
+scoping, recursion and closures without name lookups at run time. A failure
+is a `RuntimeError` carrying the span of the failing expression. Calls are
+limited to `CALL_DEPTH_LIMIT = 2000` deep; past that the call is a runtime
+error ("call depth limit of 2000 exceeded") instead of a stack overflow.
+`Interpreter` keeps the program frame alive between `run` calls so REPL
+statements see earlier definitions. `write_stdout` ends the program quietly
+on a closed pipe.
 
-5. **Symbol Table** (`src/symboltable.rs`)
-   - Manages variable and function definitions
-   - Supports nested scopes with hierarchical structure
-   - Stores compile-time and runtime values separately
-   - Methods: `get_symbol_type()`, `get_symbol_value()`
-   - Used during both type checking and interpretation
+### JIT compiler (`src/compiler.rs`, `src/cranelift/`, `src/runtime/`)
 
-6. **REPL** (`src/main.rs`)
-   - Interactive shell with syntax highlighting (rustyline)
-   - Multi-line input support (use `\` for continuation)
-   - Command history
-   - Handles both REPL mode and file execution
-   - Contains comprehensive test suite
+`JITCompiler` sets up a Cranelift `JITModule`, registers the runtime
+functions, compiles the analysed program with `CodeGenerator` and runs the
+generated `main` on the same thread; the runtime's thread-local pools are
+emptied afterwards.
 
-7. **Compiler** (Cranelift JIT) (`src/cranelift/`, `src/compiler.rs`, `src/runtime/`)
-   - JIT compiler using Cranelift backend
-   - Compiles AST to native x86-64 machine code
-   - Runtime is a `src/runtime/` module (split by concern: `strings`, `lists`, `maps`, `range`, `structs`, `closure`, `output`)
-   - Reference-counted heap values with retain/release codegen, immortal string pool for literals
-   - Higher-order functions and closures (lambdas as values, captures via heap closure record)
-   - Use `--compile` flag to run compiled mode
+- `src/cranelift/codegen.rs` documents the **ownership invariant** the whole
+  backend follows. Every heap value (`Str`, `List`, `Map`, `Range`, structs,
+  `Fn` closures) is reference counted. Compiling an expression yields an
+  `Operand` that records whether the value is *owned* (a +1 reference the
+  holder must release or hand over: results of calls, runtime `_new`/method
+  functions, index and field reads, closure materialisation) or *borrowed*
+  (belongs to a variable, parameter or capture slot; string literals are
+  immortal and borrowed). Consumers act on that: `let`, assignment,
+  collection/struct stores and captures retain a borrowed value and take an
+  owned one as is; `output`, operators, built-in methods, `len`, indexing and
+  discarded statement values release an owned value when done. Arguments are
+  passed borrowed and never released by the callee; a `cpy` heap parameter is
+  retained at entry and released at exit. Blocks, `if` and function bodies
+  always yield an owned value, so returning a local, a parameter or a capture
+  is safe.
+- Variable slots are keyed by **symbol index** `(scope, slot)`, so shadowing
+  and per-scope types just work; a block releases the heap variables it
+  declared on every path out, including each iteration of a loop body.
+- Functions (named or anonymous, at any nesting depth) are compiled once
+  each, keyed by the lambda's scope id. Captured outer variables are hidden
+  trailing parameters on direct calls; a function used as a value becomes a
+  heap `LiftClosure` (refcount, thunk pointer, captures) and indirect calls go
+  through a per-function thunk that unpacks the captures. The `compile_*`
+  methods are split by topic (`expressions`, `functions`, `collections`,
+  `structs`, `variables`); `runtime.rs` lists the callable runtime functions.
+- Runtime library (`src/runtime/`, **single-threaded**): every heap struct is
+  `repr(C)` with `refcount: i64` first; strings are laid out
+  `[refcount: i64][len: i64][bytes...][NUL]` and JIT code holds the pointer to
+  `bytes`, so the 16-byte header sits just before it. String literals come
+  from an immortal, thread-local, deduplicating pool (refcount `i64::MIN`,
+  retain/release no-ops) freed after the run. Maps are `BTreeMap`s keyed by
+  `MapKey` (Int, Bool or the string's *content*), so display and
+  `keys()`/`values()` are in key order with no sort step. Struct values hold
+  fields by declaration index and share an interned `LiftStructType`
+  descriptor whose address codegen embeds. Collection elements carry a type
+  tag (`TYPE_INT` … `TYPE_CLOSURE`). `runtime_error` flushes stdout, prints
+  `Runtime error: message` and exits 1 — never a panic across the FFI
+  boundary — so JIT runtime errors carry no source position. `checked_range`
+  and `char_substring` are shared with the interpreter so both backends fail
+  on exactly the same `substring`/`slice` calls.
 
-8. **Language Server** (`src/lsp/`, `src/bin/lift_lsp.rs`; behind the `lsp` feature, on by default)
-   - `lift-lsp` binary speaks LSP over stdio via `tower-lsp`; any LSP-capable editor can drive it
-   - `lsp/analysis.rs` runs the same parse + `Expr::prepare()` pipeline as the CLI and maps `CompileError` spans to LSP ranges, so editor diagnostics match CLI errors exactly
-   - `lsp/completion.rs` offers keywords, symbols, and (after `.`) built-in + user-defined methods. Items come from a `CompletionSnapshot` taken at the last revision that parsed, so completion keeps working mid-edit
-   - Source spans: every syntactic `Expr` variant (plus `Param` and `KeywordArg`) carries a `span: Span` byte range recorded by the grammar's `@L`/`@R` markers; `Expr::span()` reads it. Only the runtime value kinds (`Unit`, `Runtime*`) have none. `Span::eq` is deliberately a no-op so derived `Expr` equality ignores locations; compare spans with `same_range()`. Type errors are reported at the node that violated the rule, or at the offending sub-expression (an argument, list element, condition, or a function body's tail expression). Errors from the symbol table and type resolver have no node, so the Program/Block loops attach the enclosing statement's span via `CompileError::or_span`. `DataType` is a type, not a node, and has no span: an unknown type name is reported at the `let`, parameter, or function that names it
-   - `CompileError::display_with_source(src)` renders `line, col` for the CLI/REPL; `Display` alone only has byte offsets
-   - `BuiltinMethod::ALL` is the single source of truth for built-in methods (used by `from_name` and by completion)
-   - Editor clients: `editors/vscode/` (extension + TextMate grammar), `editors/nvim/` (drop-in plugin), `tree-sitter-lift/` (tree-sitter grammar + highlight queries for Neovim/Helix/Zed; `src/parser.c` is generated and committed). `./install.sh` builds and installs the binaries and editor support; see `INSTALL.md`
+### Language server (`src/lsp/`, feature `lsp`, binary `src/bin/lift_lsp.rs`)
 
-### Language Design Principles
+`lift-lsp` speaks LSP over stdio using `tower-lsp` 0.20 (unmaintained
+upstream; `src/lsp/mod.rs` lists replacements). `analysis` runs the CLI
+pipeline (parse, `prepare`) on an isolated 64 MB thread with panics caught,
+producing diagnostics plus a `Snapshot` (completion items and a
+definition/reference `Index`) for every revision that parsed. `backend`
+keeps open documents in a `DashMap` (a `ropey::Rope`, version, open
+generation, last good snapshot) and runs one analysis loop per document, so
+diagnostics arrive in version order and stale results are dropped.
+Capabilities: full-document sync, diagnostics, completion (trigger `.`),
+hover, go-to-definition, document symbols. Details in `docs/LSP.md`.
 
-#### Expression-Based
-- Everything in Lift is an expression that returns a value
-- Blocks return the value of their last expression
-- Even control structures like `if` and `while` are expressions
+### Command line (`src/main.rs`)
 
-#### Semicolons
-- **IMPORTANT**: Semicolons are expression separators, NOT terminators
-- The last expression in a block should NOT have a semicolon if you want the block to return that value
-- Adding a semicolon after the last expression creates a Unit expression `()`
+`lift-lang [--compile|-c] [FILE]`; no file starts the REPL. Exit status: 0
+success, 1 runtime error (also an unreadable file or a JIT compilation
+failure), 2 type/name/structure error (also a usage error), 3 parse error.
+Errors print `Kind: line L, col C: message` on stderr. Programs run on a
+64 MB stack in both modes. The interpreter prints the program's final value
+after any output; the JIT only for `Int`, `Flt`, `Bool` and `Unit` (see Known
+limitations). The REPL parses one statement at a time, continues a line
+ending in `\` or an unfinished statement, keeps history in `~/.lift_history`,
+and rolls the symbol table back when a statement fails.
 
-#### Type System
-- Statically typed with type inference
-- All types must be resolved at compile time (no Unsolved types in operations)
-- Types can be inferred from literal values
-- Explicit type annotations required when inference isn't possible
-- Numeric types (Int/Flt) can be mixed in operations
+## Language design principles
 
-### Compiler Status
+- **Everything is an expression.** Blocks, `if` and function bodies yield
+  their last expression. `while`, `output`, assignment, `let` and definitions
+  are `Unit`, which cannot be bound, passed, stored or returned.
+- **Semicolons separate, they do not terminate.** A trailing `;` makes a
+  block's value `Unit`.
+- **Static types, inferred where possible.** Annotate empty collections and
+  anything else inference cannot see. `Int` and `Flt` mix only in operators.
+- **Named arguments.** Calls to named functions and methods spell parameter
+  names; unknown, duplicate and missing names are errors.
+- **Immutable by default.** `let var` and `cpy` opt in to reassignment.
+- **Two backends, one semantics.** `scripts/validate_compiler.sh` enforces it.
 
-The Cranelift JIT compiler supports **most Lift language features** with native x86-64 code generation:
+## Language reference
 
-#### ✅ Fully Supported
-- **Primitives**: Int, Flt, Bool, Str
-- **Collections**: List, Map, Range (including empty collections)
-- **Operators**: All arithmetic, comparison, logical, range (`..`)
-- **Control Flow**: if/else, else if, while loops
-- **Variables**: let (immutable), let var (mutable), assignment (`:=`)
-- **Functions**: User-defined functions with recursion
-- **Parameters**: Regular (immutable) and `cpy` (mutable) parameters
-- **Built-in Functions**: `output()`, `len()`
-- **Built-in Methods**: All 21 methods
-  - String: `upper()`, `lower()`, `substring()`, `contains()`, `trim()`, `split()`, `replace()`, `starts_with()`, `ends_with()`, `is_empty()`
-  - List: `first()`, `last()`, `contains()`, `slice()`, `reverse()`, `join()`, `is_empty()`
-  - Map: `keys()`, `values()`, `contains_key()`, `is_empty()`
-- **Method Syntax**: Both dot notation (`obj.method()`) and UFCS (`method(self: obj)`)
-- **User-Defined Methods**: Define methods on built-in types (`function Str.exclaim(): Str { self + '!' }`)
-- **Method Chaining**: Mix built-in and user methods (`'hello'.upper().exclaim()`)
+### Types
 
-#### ❌ Not Yet Supported
-- For loops (only while loops available)
-- Match expressions
-- Module system (import/export)
-- Typed collection output (lists/maps of strings show pointers instead of values)
+`Int` (signed 64-bit, wrapping), `Flt` (f64), `Bool`, `Str` (UTF-8, counted
+in characters), `Unit`, `Range`, `List of T`, `Map of K to V` (K is `Int`,
+`Str` or `Bool`), `Fn(T1, T2): R`, struct types and aliases.
 
-Closures and HOFs were added to the compiler in 2026; both named functions
-that close over outer variables and anonymous lambdas-as-values that
-capture work correctly. Lambdas-as-values are materialized as heap-
-allocated `LiftClosure` records (refcount + thunk pointer + captures);
-indirect calls go through the per-lambda thunk, which loads captures from
-the closure and forwards to the body.
-
-#### 🚀 Usage
-
-**Command Line**:
-```bash
-# Compile and run a Lift program
-cargo run -- --compile your_file.lt
-
-# Compare interpreter vs compiler
-cargo run -- your_file.lt           # Interpreter
-cargo run -- --compile your_file.lt # Compiler
-```
-
-**Running Tests**:
-```bash
-# All compiler unit tests (52 tests - 100% passing)
-cargo test test_compile
-
-# Specific feature tests
-cargo test test_compile_function    # User functions
-cargo test test_compile_str         # String methods
-cargo test test_compile_list        # List methods
-cargo test test_compile_map         # Map methods
-
-# Integration tests (39/78 tests passing - 50% coverage)
-./scripts/validate_compiler.sh
-```
-
-#### 📊 Performance
-
-The JIT compiler provides:
-- **Instant startup**: No separate compilation step
-- **Native speed**: Code runs at native x86-64 speeds
-- **Memory efficiency**: Direct stack/register allocation
-- **Type safety**: Full compile-time type checking
-
-Expected performance improvements over interpreter:
-- Arithmetic: 10-50x faster
-- Function calls: 5-20x faster
-- Collection operations: 3-10x faster
-
-#### 🔧 Implementation Details
-
-**Architecture**:
-- **Frontend**: LALRPOP parser → AST
-- **Middle**: Type checking & symbol resolution
-- **Backend**: Cranelift IR → JIT compilation
-
-**Key Components**:
-- `src/cranelift/`: AST → Cranelift IR compilation, split by concern (`codegen`, `expressions`, `functions`, `collections`, `structs`, `variables`, `runtime`, `types`)
-- `src/compiler.rs`: JIT module setup, runtime symbol registration, execution
-- `src/runtime/`: Runtime library — `strings` (with immortal pool), `lists`, `maps`, `range`, `structs`, `closure` (LiftClosure), `output`. Cross-cutting type tags + retain/release dispatch live in `runtime/mod.rs`.
-- Reference-counted heap values: every heap allocation has a refcount; retain/release calls are emitted at scope exits, reassignments, sharing lets, and around call sites. Single-threaded only.
-
-**Type System**:
-- Cranelift types: I64 (Int/Bool), F64 (Float), Pointer (Str/List/Map/Range)
-- Automatic type conversions for operations
-- Boolean methods return i8, auto-extended to i64
-
-**Memory Model**:
-- Stack allocation for primitives
-- Heap allocation for collections (Box-wrapped)
-- C-compatible strings (*const c_char)
-- Note: Currently no GC (acceptable for short programs)
-
-### Language Features
-
-#### Data Types
-- **Primitive**: Int, Flt (not Float!), Str, Bool, Unit
-- **Composite**: List, Map, Range
-- **Special**: Unsolved (used during type checking)
-
-#### Variables
-
-**Immutable Variables (default)**:
 ```lift
-let x = 5;              // Type inferred as Int
-let y: Int = 10;        // Explicit type annotation
-let name = 'Alice';     // Strings use single quotes
-// x := 10;             // ERROR: Cannot assign to immutable variable
-```
-
-**Mutable Variables**:
-```lift
-let var count = 0;      // Mutable variable
-count := count + 1;     // Assignment allowed
-count := 5;             // Can reassign
-
-let var message: Str = 'Hello';  // With type annotation
-message := 'World';     // Reassignment works
-```
-
-**Assignment Expressions** (`:=`):
-- Only work on variables declared with `let var`
-- Compile-time error if used on immutable (`let`) variables
-- Return `Unit` (no value)
-- Type-checked for compatibility
-
-#### Functions
-
-**Basic Functions**:
-```lift
-function add(x: Int, y: Int): Int {
-    x + y              // No semicolon - returns the value
-};
-
-// Function calls use named arguments
-add(x: 5, y: 3)
-```
-
-**Parameter Immutability**:
-```lift
-function process(x: Int): Int {
-    // x := x + 1;     // ERROR: Parameters are immutable by default
-    x + 1              // Must use expressions, not assignment
-};
-```
-
-**Copy Parameters (`cpy`)**:
-```lift
-function increment(cpy x: Int): Int {
-    x := x + 1;        // OK: cpy makes parameter mutable (pass by value)
-    x
-};
-
-let value = 5;
-let result = increment(x: value);
-output(value);         // 5 (original unchanged)
-output(result);        // 6
-
-// Mixed parameters
-function process(immutable: Int, cpy mutable: Int): Int {
-    // immutable := 10;       // ERROR: immutable parameter
-    mutable := mutable + 10;  // OK: cpy parameter
-    immutable + mutable
-};
-```
-
-**Parameter Semantics**:
-- Regular parameters: Pass by reference (will be), immutable inside function
-- `cpy` parameters: Pass by value (copied), mutable inside function
-- Original values never affected, even with `cpy`
-
-#### Control Flow
-
-**If/Else/Else If** (Latest feature):
-```lift
-// Basic if-else
-if condition { expr1 } else { expr2 }
-
-// Else if chains
-if score >= 90 {
-    'A'
-} else if score >= 80 {
-    'B'
-} else if score >= 70 {
-    'C'
-} else {
-    'F'
-}
-
-// Optional else (returns Unit if condition is false)
-if x > 5 { output('Greater') }
-```
-
-**While Loops**:
-```lift
-while x < 10 {
-    x = x + 1
-}
-```
-
-#### Operators
-- **Arithmetic**: `+`, `-`, `*`, `/`
-- **Comparison**: `>`, `<`, `>=`, `<=`, `=`, `<>`
-- **Logical**: `and`, `or`, `not`
-- **String**: `+` (concatenation)
-- **Range**: `..` (creates a range from start to end)
-
-**Note on 'not' operator**:
-```lift
-// The 'not' operator negates boolean values
-let a = not true;        // false
-let b = not false;       // true
-let c = not not true;    // true (double negation)
-let d = not (5 > 10);    // true (negates comparison result)
-```
-
-#### Comments
-```lift
-// Single-line comment
-let x = 42; // Inline comment
-
-/* Multi-line comment
-   can span multiple lines
-   and is useful for documentation */
-   
-let y = 10 /* inline block comment */ + 5;
-```
-
-#### Range Types
-```lift
-// Range literals create a range from start to end
-let r1 = 1..10;          // Range from 1 to 10
-let r2 = -5..5;          // Range from -5 to 5
-let r3 = (1 + 2)..(10 - 3);  // Expressions in ranges
-
-// Ranges are displayed as "start..end"
-output(r1);  // Outputs: 1..10
-```
-
-#### User-Defined Types
-```lift
-// Simple type aliases
-type Age = Int;
-type Name = Str;
-
-// Type with range constraint (syntax supported, constraints not enforced yet)
-type Score = 0 to 100;
-
-// Collection type aliases
+type Age = Int;                       // alias: same as Int, but its own method namespace
 type Names = List of Str;
-type Numbers = List of Int;
-type AgeMap = Map of Str to Int;
-
-// Using custom types
-let myAge: Age = 25;
-let myName: Name = 'Alice';
-let scores: Numbers = [85, 90, 95];
-let ages: AgeMap = #{'Alice': 25, 'Bob': 30};
-
-// Custom types in functions
-function greet(name: Name): Name {
-    'Hello ' + name
-}
-
-// Nested type definitions
-type StringList = List of Str;
-type ListOfLists = List of StringList;
+type Point = struct(x: Int, y: Int);  // nominal: a different struct with the same fields is another type
+let r: Range = 1..10;
+let f: Fn(Int): Int = Lambda(x: Int): Int { x + 1 };
 ```
 
-#### Built-in Methods
-
-Lift provides comprehensive built-in methods for strings, lists, and maps. All methods support both **method syntax** (`obj.method()`) and **UFCS** (`method(self: obj)`).
-
-##### String Methods
+### Variables and assignment
 
 ```lift
-let text = 'Hello World';
-
-// Transformation
-text.upper()                        // 'HELLO WORLD'
-text.lower()                        // 'hello world'
-text.substring(start: 0, end: 5)    // 'Hello'
-text.trim()                         // Removes whitespace (for '  hi  ' → 'hi')
-text.replace(old: 'World', new: 'Lift')  // 'Hello Lift'
-
-// Searching
-text.contains(substring: 'World')   // true
-text.starts_with(prefix: 'Hello')   // true
-text.ends_with(suffix: 'World')     // true
-
-// Query
-text.is_empty()                     // false
-''.is_empty()                       // true
-
-// Splitting (returns List of Str)
-'a,b,c'.split(delimiter: ',')       // ['a', 'b', 'c']
-
-// Method chaining
-'hello'.upper().replace(old: 'E', new: '3')  // 'H3LLO'
-
-// UFCS syntax
-upper(self: text)                   // 'HELLO WORLD'
+let x = 5;               // immutable, inferred Int
+let y: Flt = 2.5;
+let var count = 0;       // mutable
+count := count + 1;      // assignment: Unit; only on `let var`
 ```
 
-##### List Methods
+A `let` in a nested block shadows for the rest of that block; a second `let`
+of the same name in the same scope is an error.
+
+### Functions, lambdas and calls
 
 ```lift
-let numbers = [10, 20, 30, 40, 50];
+function add(a: Int, b: Int): Int { a + b };
+add(b: 2, a: 1);                          // arguments by name, any order
 
-// Access
-numbers.first()                     // 10
-numbers.last()                      // 50
+function bump(cpy n: Int): Int { n := n + 1; n };   // cpy: the binding is mutable inside
 
-// Searching
-numbers.contains(item: 30)          // true
-numbers.contains(item: 99)          // false
-
-// Slicing
-numbers.slice(start: 1, end: 4)     // [20, 30, 40]
-
-// Transformation
-numbers.reverse()                   // [50, 40, 30, 20, 10]
-
-// Joining (List of Str only)
-['a', 'b', 'c'].join(separator: ',')  // 'a,b,c'
-
-// Query
-numbers.is_empty()                  // false
-[].is_empty()                       // true (requires type annotation)
-
-// Method chaining
-[5, 1, 3, 2, 4].reverse().slice(start: 1, end: 4)  // [3, 2, 1]
-
-// UFCS syntax
-first(self: numbers)                // 10
+function add_one(x: Int): Int { x + 1 };
+let twice = Lambda(f: Fn(Int): Int, v: Int): Int { f(x: f(x: v)) };
+twice(f: add_one, v: 1)                   // a named function is a value too
 ```
 
-##### Map Methods
+Arguments are evaluated in source order. Calls through an `Fn`-typed value
+are positional: the names written are ignored (`f(x: 1)` and `f(n: 1)` are the
+same call). A call target is always a name — `xs[0](...)` does not parse.
+A closure may capture only immutable bindings and parameters; capturing a
+`let var` is a compile error. Nested `function` and `type` definitions are
+allowed inside any block. A function whose body has no value must be declared
+`: Unit`.
+
+### Methods and UFCS
 
 ```lift
-let ages = #{'Alice': 25, 'Bob': 30, 'Carol': 35};
-
-// Keys and values (returned in sorted order)
-ages.keys()                         // ['Alice', 'Bob', 'Carol']
-ages.values()                       // [25, 30, 35]
-
-// Searching
-ages.contains_key(key: 'Alice')     // true
-ages.contains_key(key: 'Dave')      // false
-
-// Query
-ages.is_empty()                     // false
-
-// UFCS syntax
-keys(self: ages)                    // ['Alice', 'Bob', 'Carol']
+function Str.shout(): Str { self.upper() + '!' };   // `self` is implicit; declaring it is an error
+'hi'.shout();          // method syntax
+shout(self: 'hi');     // the same call in UFCS form
+type Point = struct(x: Int, y: Int);
+function Point.sum(): Int { self.x + self.y };      // methods on structs and aliases too
+Point(x: 1, y: 2).sum()
 ```
 
-**Notes:**
-- All methods return new values (immutable - original unchanged)
-- `join()` only works on `List of Str`
-- `keys()` and `values()` return results in sorted order for consistency
-- Empty collections require type annotations: `let empty: List of Int = []`
+Methods can be defined on `Int`, `Flt`, `Bool`, `Str`, `List`, `Map`,
+`Range`, structs and aliases. A method on an alias is found on values typed
+with the alias, including results of built-ins that return the alias (a
+`List of Name` yields `Name` from `first()`). Method names cannot be reserved
+words (`len`, `of`, `to`, …).
 
-### Recent Changes
+### Built-in methods (`BuiltinMethod::ALL`)
 
-1. **Built-in Methods for String, List, and Map** (Latest - 2025-10-04)
-   - Added 17 comprehensive built-in methods
-   - **String methods (8):** `substring()`, `contains()`, `trim()`, `split()`, `replace()`, `starts_with()`, `ends_with()`, `is_empty()`
-   - **List methods (5):** `contains()`, `slice()`, `reverse()`, `join()`, `is_empty()` (plus existing `first()`, `last()`)
-   - **Map methods (4):** `keys()`, `values()`, `contains_key()`, `is_empty()`
-   - All methods support both method syntax (`obj.method()`) and UFCS (`method(self: obj)`)
-   - Full type safety with proper type inference for generic return types
-   - Test files: `tests/test_string_methods.lt`, `tests/test_list_methods.lt`, `tests/test_map_methods.lt`
-   - See `docs/TIER1_IMPLEMENTATION_SUMMARY.md` for complete documentation
+| Receiver | Method | Returns |
+|---|---|---|
+| `Str` | `upper()`, `lower()`, `trim()` | `Str` |
+| `Str` | `substring(start: Int, end: Int)` | `Str` (character indices, `0 <= start <= end <= len`) |
+| `Str` | `replace(old: Str, new: Str)` | `Str` |
+| `Str` | `split(delimiter: Str)` | `List of Str` |
+| `Str` | `contains(substring: Str)`, `starts_with(prefix: Str)`, `ends_with(suffix: Str)`, `is_empty()` | `Bool` |
+| `List of T` | `first()`, `last()` | `T` (runtime error on an empty list) |
+| `List of T` | `contains(item: T)`, `is_empty()` | `Bool` |
+| `List of T` | `slice(start: Int, end: Int)`, `reverse()` | `List of T` |
+| `List of Str` | `join(separator: Str)` | `Str` |
+| `Map of K to V` | `keys()` / `values()` | `List of K` / `List of V`, in key order |
+| `Map of K to V` | `contains_key(key: K)`, `is_empty()` | `Bool` |
 
-2. **Method Syntax and UFCS** (2025-10-04)
-   - Methods can be defined on types: `function Type.method_name(params): ReturnType { ... }`
-   - Implicit `self` parameter available in method body
-   - Call with dot notation: `obj.method()` or UFCS: `method(self: obj)`
-   - Both syntaxes are equivalent and fully interchangeable
-   - Enables method chaining: `'hello'.upper().replace(old: 'E', new: '3')`
-   - Future-proof for user-defined types, structs, and enums
-   - Test files: `tests/test_implicit_self.lt`, `tests/test_ufcs.lt`, `tests/test_builtins.lt`
+`len(x)` works on `Str` (characters), `List` and `Map`. `output(a, b, …)`
+prints its arguments separated by single spaces, strings in single quotes.
 
-3. **Immutable Function Parameters with `cpy` Modifier**
-   - Function parameters are immutable by default (cannot use `:=` on them)
-   - Use `cpy` keyword before parameter name for pass-by-value/mutable parameters
-   - Syntax: `function name(x: Int, cpy y: Int): Int { ... }`
-   - `cpy` parameters can be modified inside function without affecting caller
-   - Prepares for compiled version with reference semantics
-   - Test files: `tests/test_cpy_params.lt`, `tests/test_immutable_params_error.lt`
+### Collections, structs, indexing
 
-2. **Mutable Variables with `let var`**
-   - Added `let var` syntax for mutable variable declarations
-   - Immutable by default with `let`, explicit mutability with `let var`
-   - Assignment expressions (`:=`) only work on mutable variables
-   - Compile-time mutability checking prevents accidental mutations
-   - Test files: `tests/test_mutability.lt`, `tests/demo_let_vs_let_var.lt`
+```lift
+type Point = struct(x: Int, y: Int);
+let xs = [1, 2, 3];  let empty: List of Int = [];
+let m = #{'b': 2, 'a': 1};                 // printed and iterated in key order: {'a':1,'b':2}
+output(xs[0], m['a'], [[1, 2], [3]][0][1]);   // out-of-range index or missing key: runtime error
+let var p = Point(x: 1, y: 2);             // struct literal looks like a call
+p.x := 10;                                 // field assignment needs a `let var` binding
+let q = p;                                 // q and p are the same struct (reference semantics)
+output(q, m)
+```
 
-3. **Built-in `len()` Function**
-   - Returns length of strings, lists, and maps as `Int`
-   - Works on: `Str`, `List of T`, `Map of K to V`
-   - Fully type-checked and integrated
-   - Test file: `tests/test_len.lt`
+Collections are immutable values: every method returns a new value and there
+is no push, append, set or `+` on lists or maps.
 
-4. **Assignment Expressions** (`:=`)
-   - Reassign existing mutable variables
-   - Type-checked for compatibility
-   - Returns `Unit` (expression-based)
-   - Works across scopes
-   - Test file: `tests/test_assignment.lt`
+### Control flow
 
-5. **Type Checker Completion**
-   - Implemented type checking for ALL expression types
-   - Added strict checking for compiled language support
-   - Better error messages for type mismatches
-   - Type inference from literals
+```lift
+let x = 3;  let ready = true;  let var i = 0;  let n = 2;
+let sign = if x > 0 { 'pos' } else if x = 0 { 'zero' } else { 'neg' };   // an expression
+if ready { output('go') };        // no else: the branch must be Unit, the if is Unit
+while i < n { i := i + 1 };       // Unit; no break/continue
+output(sign, i)
+```
 
-6. **Else If Support**
-   - Grammar updated to support `else if` chains
-   - Each `else if` is transformed into nested `If` expressions
-   - Missing `else` clauses default to `Unit`
-   - Full test coverage added
+`if`, `while`, `let`, `output`, `len`, `Lambda`, blocks and definitions are
+statement-level forms: to use one as an operand, parenthesise it
+(`1 + (if c { 1 } else { 2 })`, `i < (len(xs))`).
 
-3. **Negative Number Support**
-   - Negative numbers are now properly supported as unary operators
-   - Works for both integers (`-42`) and floats (`-3.14`)
-   - Handles parser ambiguity correctly (e.g., `1-3` is parsed as `1 - 3`, not `1` and `-3`)
-   - Negative literals are optimized to true literals in the AST
-   - Full test coverage added
+### Operators and precedence (lowest to highest)
 
-4. **Comment Support**
-   - Single-line comments with `//`
-   - Multi-line comments with `/* */`
-   - Implemented at lexer level using LALRPOP match patterns
-   - Comments are properly ignored in all contexts
+| Level | Operators | Notes |
+|---|---|---|
+| 1 | `:=` | `name := e`, `name.field := e` |
+| 2 | `or` | left-assoc, short-circuit |
+| 3 | `and` | left-assoc, short-circuit |
+| 4 | `not` | prefix; binds looser than comparison: `not 1 = 1` is `not (1 = 1)` |
+| 5 | `=` `<>` | structural equality, any type (both sides the same type) |
+| 6 | `<` `<=` `>` `>=` | `Int`/`Flt` only |
+| 7 | `..` | range; operands are arithmetic expressions |
+| 8 | `+` `-` | left-assoc; `+` also concatenates `Str` |
+| 9 | `*` `/` | left-assoc; integer `/` truncates; division by zero is a runtime error |
+| 10 | unary `-` | |
+| 11 | `[i]`, `.field`, `.method(...)` | postfix |
 
-5. **List Literals**
-   - Syntax: `[elem1, elem2, ...]`
-   - Type inference from elements (all elements must have compatible types)
-   - Empty lists require type annotations (e.g., `let empty: List of Int = []`)
-   - Converted to `RuntimeList` (Vec-backed) during interpretation
-   - Supports nested lists and expressions as elements
-   - Display format: `[1,2,3]`
+### Strings and comments
 
-6. **List Indexing**
-   - Syntax: `list[index]`
-   - Index must be an integer expression
-   - Zero-based indexing (first element is at index 0)
-   - Supports nested indexing: `matrix[0][1]`
-   - Type inference: indexing returns the element type of the list
-   - Runtime bounds checking with descriptive error messages
-   - Examples:
-     ```lift
-     let nums = [10, 20, 30];
-     output(nums[0]);        // Outputs: 10
-     output(nums[1 + 1]);    // Outputs: 30
-     let i = 2;
-     output(nums[i]);        // Outputs: 30
-     let matrix = [[1, 2], [3, 4]];
-     output(matrix[0][1]);   // Outputs: 2
-     ```
+String literals use single quotes and accept exactly the escapes `\'`, `\\`,
+`\n`, `\t`; any other backslash sequence is a parse error. Strings are stored
+without their quotes and compared by content; `output` adds the quotes back.
+Comments are `// line` and `/* block */`.
 
-7. **Map Literals**
-   - Syntax: `#{key: value, key2: value2, ...}`
-   - Uses `#{}` to avoid conflict with block syntax `{}`
-   - Key types: Int, Bool, Str (no Float keys due to HashMap requirements)
-   - Type inference from first key-value pair
-   - Empty maps require type annotations
-   - Converted to `RuntimeMap` (HashMap-backed) during interpretation
-   - Supports nested structures (maps of lists, etc.)
-   - Display format: `{1:'one',2:'two'}` (sorted by key)
+## Semantics
 
-8. **Map Indexing**
-   - Syntax: `map[key]`
-   - Key must match the map's key type (Int, Str, or Bool)
-   - Float keys are not allowed
-   - Returns the value associated with the key
-   - Runtime error if key not found
-   - Supports nested indexing: `nested_map['outer']['inner']`
-   - Type inference: indexing returns the value type of the map
-   - Examples:
-     ```lift
-     let ages = #{1: 25, 2: 30, 3: 35};
-     output(ages[2]);        // Outputs: 30
-     
-     let capitals = #{'USA': 'Washington', 'France': 'Paris'};
-     output(capitals['France']); // Outputs: 'Paris'
-     
-     let key = 'USA';
-     output(capitals[key]);  // Outputs: 'Washington'
-     ```
+`docs/SEMANTICS.md` is the authoritative list of decisions, each pinned by
+tests that run in both modes. In brief: integer arithmetic wraps; division
+by zero, bad indices, missing keys and bad `substring`/`slice` bounds are
+runtime errors; `and`/`or` short-circuit; arguments are evaluated in source
+order and bound by name; `Int`/`Flt` never convert implicitly outside
+operators; `Unit` cannot be bound, passed or stored; `if` without `else` is
+`Unit`; closures capture only immutable bindings; structs are shared and
+nominal; `cpy` does not deep-copy; `=` is structural; ordering is numeric
+only; strings count characters; maps iterate in key order; aliases are
+distinct names for method lookup only; the interpreter bounds call depth.
 
-9. **Comment Support**
-   - Single-line comments with `//` syntax
-   - Multi-line comments with `/* */` syntax
-   - Comments can appear anywhere in the code
-   - Properly handles comment-like text in strings
-   - Works with inline comments in expressions
-   - Full test coverage added
+## Changelog
 
-10. **REPL Improvements** (Latest)
-   - Fixed infinite loop issue where REPL would hang after evaluating expressions
-   - REPL now continues after errors instead of exiting (better for learning)
-   - Error messages are shown immediately without duplication
-   - Symbol table maintains integrity - erroneous code doesn't pollute it
-   - Consistent error handling between REPL and file execution modes
+### 2026-09-04 — fix/review-2026-09
 
-11. **Enhanced Type Inference** (Latest)
-   - Fixed type inference for let bindings with variable expressions
-   - Added `determine_type_with_symbols` function that can look up variable types
-   - Now supports type inference for:
-     - Variable references: `let y = x`
-     - Expressions with variables: `let y = x + 5`
-     - Function calls: `let result = add(x: 10, y: 20)`
-     - Complex expressions: `let result = (x + y) * z`
-   - Significantly reduces need for explicit type annotations
+**Front end.** Every AST node carries a span and every error (parse errors
+included) has a position; the parser rejects unknown string escapes and
+out-of-range literals with a positioned message; `Range`, `Unit` and `Fn`
+became nameable types; `output` and `len` became reserved words; the
+unimplemented type forms (`0 to 100`, enum tuples, `Set of`), `return` and
+`match` were removed from the grammar and AST. The type checker was rewritten
+as a single pass that resolves names and infers types together, enforces
+the rules in `docs/SEMANTICS.md` (named-argument checking, `Unit`
+discipline, `if`-without-`else`, immutable captures, nominal structs, alias
+chains and cycles, `self` implicit in methods) and accumulates one error per
+failing statement instead of stopping at the first.
 
-12. **Range Type Support**
-   - Added range operator `..` for creating ranges
-   - Syntax: `start..end` where both must be integers
-   - Supports expressions: `(1 + 2)..(10 - 3)`
-   - Ranges are first-class values that can be stored in variables
-   - Display format: `1..10`
-   - Future: Could be used for array slicing, iteration
+**Interpreter.** Runtime values are a real `Value` type instead of `Expr`
+nodes; each scope runs in a `Frame` chained to its lexical parent, which
+makes closures, recursion and the REPL's persistent state fall out of one
+mechanism. Runtime errors are positioned; recursion is bounded by
+`CALL_DEPTH_LIMIT`; struct values are shared `Rc`s with interior mutability.
 
-13. **User-Defined Types**
-   - Added `type` keyword for type definitions
-   - Simple aliases: `type Age = Int`
-   - Collection aliases: `type Names = List of Str`
-   - Map aliases: `type AgeMap = Map of Str to Int`
-   - Range constraints (syntax only): `type Score = 0 to 100`
-   - Types can be used in variable declarations and function signatures
-   - Support for nested type definitions
-   - Types are resolved during semantic analysis phase
-      let stepped = 1..10 step 2; // Range from 1 to 10 with step of 2
-      ```
-    - Range types are inferred based on start and end values
-    - Supports both integer and floating-point ranges
-    - Implemented user-defined types through custom type definitions with type aliases and structs
-    - Type aliases allow creating named types from existing types
-    - Structs provide a way to define complex, composite types with named fields
+**JIT.** Codegen was rebuilt around an explicit ownership invariant
+(`Operand` owned/borrowed) so retain/release is decided by the consumer of a
+value, not by pattern-matching on expression shapes; the per-function
+context (`FnCtx`) was rewritten around it; variables live in slots keyed by
+symbol index; closures and nested functions capture correctly at any depth
+and block scoping matches the interpreter; runtime failures go through
+`runtime_error` (flush, message, exit 1) instead of panicking across the FFI
+boundary. The interpreter/JIT agreement script now fails on
+any disagreement and can record expected outputs.
 
-### Test Programs
-Test programs are located in the `tests/` directory:
-- `tests/test_else_if.lt` - Demonstrates else if chains
-- `tests/test_if_no_else.lt` - Shows optional else behavior
-- `tests/test_typechecker.lt` - Type checking examples
-- `tests/test_type_error.lt` - Type error example
-- `tests/test_needs_annotation.lt` - Shows when type annotations are needed
-- `tests/type_checking_examples.lt` - Various type checking scenarios
-- `tests/test_negative_numbers.lt` - Tests negative number literals and operations
-- `tests/test_comments.lt` - Tests comment support with various scenarios
-- `tests/test_lists_error.lt` - List literal tests (contains an error case)
-- `tests/test_lists_simple.lt` - List literal tests without errors
-- `tests/test_maps.lt` - Map literal tests
-- `tests/test_maps_simple.lt` - Map literal tests without errors
-- `tests/test_runtime_collections.lt` - Tests runtime collection behavior
-- `tests/test_type_resolution.lt` - Tests let binding type resolution
-- `tests/test_repl.lt` - Documents expected REPL behavior
-- `tests/test_empty_list_needs_annotation_error.lt` - Empty list without annotation (error case)
-- `tests/test_range.lt` - Tests for the new Range type
-- `tests/test_list_indexing_simple.lt` - Basic list indexing tests
-- `tests/test_list_indexing_final.lt` - Comprehensive list indexing tests
-- `tests/test_list_indexing_errors.lt` - Error handling for list indexing
-- `tests/test_map_indexing_simple.lt` - Basic map indexing tests
-- `tests/test_map_indexing_comprehensive.lt` - Complex map indexing scenarios
-- `tests/test_map_indexing_errors.lt` - Error handling for map indexing
-- `tests/test_implicit_self.lt` - Tests implicit self parameter in methods
-- `tests/test_ufcs.lt` - Tests Uniform Function Call Syntax
-- `tests/test_builtins.lt` - Tests built-in methods with both syntaxes
-- `tests/test_string_methods.lt` - Comprehensive string method tests
-- `tests/test_list_methods.lt` - Comprehensive list method tests
-- `tests/test_map_methods.lt` - Comprehensive map method tests
+**Runtime.** Strings are stored without quotes with a `[refcount][len]`
+header, so length is O(1) and comparison is by content; `len`, `substring`
+and `split` count characters; `substring`/`slice` share one bounds check with
+the interpreter; equality is structural for every type; maps became
+`BTreeMap`s ordered by key value; struct fields are addressed by index through
+interned type descriptors; the immortal literal pool and struct descriptors are
+released after each run; output formatting (spacing, struct rendering) matches
+the interpreter byte for byte, and a closed stdout pipe ends the program
+quietly.
 
-### Known Limitations
+**LSP and editors.** Analysis runs on an isolated 64 MB thread with panics
+turned into diagnostics; results are tagged with document version and open
+generation so stale analyses are dropped and diagnostics arrive in order;
+completion is typed (members filtered by the receiver's type and alias names);
+hover, go-to-definition and document symbols were added on a thread-safe
+index; the shell smoke script was replaced by `tests/lsp_tests.rs`, which
+drives the server over an in-memory transport. The tree-sitter and TextMate
+grammars dropped the removed syntax (`Set`, `return`, enum and range types)
+and gained `Range`; the highlight query was reordered so the identifier
+fallback comes first for every consumer; the Neovim plugin checks for 0.8
+and reports a missing server or parser instead of failing silently.
 
-1. **For loops not yet implemented** - only while loops available
-2. **Match expressions not yet implemented** - defined in AST but not functional
-3. **No module/import system** - all code must be in one file
-4. **Limited standard library** - `output()` and `len()` are the only standalone functions
-5. **Limited user-defined type support** - work in progress (type aliases work)
-6. **Return statements exist but may need refinement**
-7. **No automatic Int to Flt conversion** - types must match exactly in operations
-8. **While loops don't return values** - use recursion for computed loops or wait for for loops
-9. **`output()` adds quotes around strings** - no control over formatting
-10. **No mutation methods for collections** - all methods return new values (immutable)
-11. **Empty list/map literals require explicit type annotations** - type inference cannot infer from empty collections
-12. **No break/continue statements** - cannot exit loops early
-13. **No string interpolation** - must use concatenation with `+`
+**Tests, CI, repository.** `tests/interpreter_tests.rs`, `strings_tests.rs`,
+`typecheck_tests.rs` and `jit_cli_tests.rs` pin the semantic decisions in both
+backends; CI runs fmt, clippy `-D warnings`, the test suite, the corpus
+agreement script, an interpreter-only build and valgrind; `Cargo.toml` gained
+metadata, `rust-version`, `default-run` and a proper build-dependency split;
+the generated parser is lint-clean; dead code, stale scripts and duplicated
+helpers were removed.
 
-[... rest of the file remains the same ...]
+### Earlier
+
+- 2026-07-25 — Type checker refactor and LSP bug fixes.
+- 2026-05-31 — Language server, tree-sitter grammar, VS Code and Neovim integration, `install.sh`.
+- 2026-05-09/10 — Higher-order functions and closures in the JIT (`Fn` types, `LiftClosure`); reference-count fixes; immortal string pool; runtime split into `src/runtime/`; struct names preserved in `DataType`; Mandelbrot benchmarks against C, Go and Python.
+- 2026-03-07 — Reference counting in the JIT runtime; interpreter robustness fixes.
+- 2025-10-31 — Documentation reorganised; formal syntax reference added.
+- 2025-10-15 — Interpreter optimisation; Mandelbrot examples; let-rebinding-in-loop fix.
+- 2025-10-11 — Structs (definition, literals, field access and assignment, methods); semantic analysis and codegen split into modules.
+- 2025-10-06 → 10-10 — Cranelift JIT: control flow, variables, strings and `output`, lists and maps, built-in methods, `len`.
+- 2025-10-04 — Built-in string/list/map methods; method syntax with implicit `self` and UFCS; user methods on type aliases.
+- 2025-08-04 — List and map indexing; `not`; `if` chains as typed expressions.
+- 2025-07-28 — `Range` values; type aliases; better inference; REPL fixes.
+- Earlier, undated — `let var` and `:=`; `cpy` parameters; `len()`; `else if`; negative literals; comments; list and map literals; else-less `if`.
+
+## Known limitations
+
+- No `for` loops, `break`/`continue`, `match`, `return`, or modules/imports;
+  a program is one file. `while` has type `Unit`.
+- Closures cannot capture `let var` bindings; copy into a `let` first.
+- Method names cannot be reserved words such as `len`, `of`, `to`, `output`;
+  statement-level forms (`if`, `while`, `let`, `output`, `len`, `Lambda`,
+  blocks, definitions) must be parenthesised to appear as operands.
+- Call targets are names only; no positional call syntax for named
+  functions; calls through `Fn` values are positional and ignore the names.
+- `output` prints strings quoted with no formatting control; no string
+  interpolation; no exponent float literals; identifiers are ASCII.
+- Collections have no mutation methods and no `+`; the only ways to make a
+  list are literals, `slice`, `reverse`, `split`, `keys` and `values`.
+  Strings cannot be indexed or ordered. Empty collection literals need a type
+  annotation. Map keys cannot be `Flt`.
+- Struct field assignment requires the binding to be `let var`, even though
+  the struct itself is shared.
+- The interpreter refuses calls deeper than 2000; the JIT has no depth limit
+  and very deep recursion overflows the 64 MB stack.
+- JIT runtime errors have no line/column. The JIT does not print a
+  heap-typed final program value (a program ending in `[1, 2]` prints it
+  under the interpreter only), and it cannot `output` an `Fn` value, which the
+  interpreter prints as `<fn(Int): Int>`.
+- In the REPL, `type` definitions do not survive to the next statement (a
+  struct or alias defined on one line is unknown on the next); variables and
+  functions do.
+- The runtime is single-threaded (non-atomic refcounts, thread-local pools).
+- `tower-lsp` is unmaintained; the server uses full-document sync, identifier
+  completion is scope-blind (a shadowed name reports the first binding), and
+  hover/definition answer from the last revision that parsed.
+
+## Testing
+
+- `tests/integration_tests.rs` — end-to-end programs and hand-built ASTs
+  through the interpreter.
+- `tests/interpreter_tests.rs` — frames, closures, argument order, and the
+  runtime rules of `docs/SEMANTICS.md`.
+- `tests/strings_tests.rs` — string and collection semantics, both backends.
+- `tests/typecheck_tests.rs` — table-driven accept/reject cases for every
+  checker rule, pinning error kind, message and exact span.
+- `tests/jit_cli_tests.rs` — programs run through the built binary under
+  both backends where exit status or exact stdout matters.
+- `tests/lsp_tests.rs` — the language server over an in-memory LSP transport.
+- `tests/*.lt` — the program corpus, run under both backends by
+  `scripts/validate_compiler.sh`; a program whose name contains `error` must
+  fail with the same status in both. **`tests/README.md` is the
+  authoritative list of corpus programs**; do not duplicate it here.
+
+Unit tests live next to the code they test in `src/**`.

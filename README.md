@@ -1,125 +1,160 @@
 # lift-lang
 
-I intended `Lift` to give me an excuse to mess around with the Cranelift compiler backend and parser generators. The project now includes both a tree-walking interpreter and a **Cranelift JIT compiler** with native x86-64 code generation. The parser-generator approach (LALRPOP) makes it easier to add LSP support and enables the JIT compilation backend.
+I intended `Lift` to give me an excuse to mess around with the Cranelift
+compiler backend and parser generators. The project now has a tree-walking
+interpreter, a **Cranelift JIT compiler** that turns the same programs into
+native code, and a **language server** for editors. The parser is generated
+by LALRPOP from `src/grammar.lalrpop`; the same front end (parser plus a
+single-pass type checker) feeds all three.
 
-## The Language
+## The language
 
-Lift consists of expressions and type definitions. Technically a type definition is a special expression. Function definitions count as expressions also, with the special form of `function NAME(args-list): return-type` as a way to assign the function to a named variable of type Function. 
+Lift is made of expressions. Type definitions and function definitions are
+expressions too: they evaluate to `Unit` and add their definition to the
+enclosing scope. A function body is a block, and a block's value is its last
+expression, so no `return` is needed.
 
-```Scala
+```lift
 function cube(input: Int): Int {
     input * input * input
 };
+output(cube(input: 3))
 ```
 
-Or for special single expression functions:
-```scala
-function cube(input: Int): Int = input * input * input;
+```
+27
 ```
 
-(Semicolons serve as expression separators, not terminators.)
+Semicolons *separate* expressions; they do not terminate them. Calls name
+their arguments (`cube(input: 3)`), and the checker rejects unknown, missing
+or duplicated names.
 
-Type definitions and function definitions evaluate to the unit type while updating their scope with their definition.
+Anonymous functions use the `Lambda` keyword and are values: they can be
+bound with `let`, passed to and returned from functions, and they capture the
+immutable bindings around them.
 
-```scala
-type Age = Int;
-type Html = Str;
-```
-
-Type definitions create aliases to existing types. 
-
-This does the same as the special function definition form:
-```scala
-let cube = lambda(input: Int): Int {
+```lift
+let cube = Lambda(input: Int): Int {
     input * input * input
 };
+function apply(f: Fn(Int): Int, value: Int): Int { f(v: value) };
+output(apply(f: cube, value: 4))
 ```
 
-As with other expression languages like Rust or Ruby, lists of expressions make up function bodies and blocks after conditionals.  The last expression in a list provides the return value, no explicit return required.
+```
+64
+```
 
-```scala
-function microblog_post_html(headline: Str, content: Str, author: Str): Str {
-    let heading = '<h1>' + headline + '</h1>';
-    heading + '<p>' + content + '</p>'
+Type definitions create aliases (`type Age = Int`) and structs
+(`type Point = struct(x: Int, y: Int)`); methods can be defined on either, on
+the built-in types, and are called with dot syntax or as a plain function
+with `self:` — the two forms are interchangeable.
+
+```lift
+type Html = Str;
+function Html.tag(name: Str): Html { '<' + name + '>' + self + '</' + name + '>' };
+
+function post(headline: Str, content: Str): Html {
+    let heading: Html = headline;
+    let body: Html = content;
+    heading.tag(name: 'h1') + tag(self: body, name: 'p')
 };
+output(post(headline: 'Lift', content: 'Two backends, one semantics.'))
 ```
 
-## Interpreter, Compiler, and REPL
-
-Lift supports two execution modes:
-
-### Tree-Walking Interpreter
-The interpreter supports the full language (primitives, collections, functions, methods, control flow, etc.).
-
-Run the interpreter:
-```bash
-cargo run -- tests/test_else_if.lt
-# or with release build for faster execution
-cargo run --release -- tests/test_else_if.lt
+```
+'<h1>Lift</h1><p>Two backends, one semantics.</p>'
 ```
 
-### Cranelift JIT Compiler ⚡
-The JIT compiler provides native x86-64 code generation for most language features (85%+ coverage). Expected 10-50x performance improvement for arithmetic and 5-20x for function calls.
+Strings are printed in quotes by `output`. Variables are immutable unless
+declared with `let var`; parameters are immutable unless marked `cpy`. The
+full rules — evaluation order, numeric mixing, equality, what `Unit` may do,
+what closures may capture — are pinned in **[docs/SEMANTICS.md](docs/SEMANTICS.md)**
+and the grammar is written out in **[docs/SYNTAX.md](docs/SYNTAX.md)**.
 
-Run the compiler:
-```bash
-cargo run -- --compile tests/test_else_if.lt
-```
+## Interpreter, compiler and REPL
 
-Compare interpreter vs compiler:
-```bash
-# Run same file with both modes
-cargo run -- tests/test_file.lt           # Interpreter
-cargo run -- --compile tests/test_file.lt # Compiler
-```
-
-### REPL
-The REPL works with the interpreter (compiler mode not available in REPL yet). Use `\` to continue expressions across lines. Use Ctrl-D to clear buffer and Ctrl-C to quit.
+`lift-lang` runs a program with the interpreter by default and with the JIT
+under `--compile`. Both go through the same parser and type checker, run on a
+64 MB stack, and are required to agree: every program in `tests/*.lt` is run
+under both by `scripts/validate_compiler.sh`, which CI executes.
 
 ```bash
-cargo run  # Starts REPL
+cargo run -- examples/mandelbrot/mandelbrot_recursive.lt             # tree-walking interpreter
+cargo run -- --compile examples/mandelbrot/mandelbrot_recursive.lt   # Cranelift JIT, native x86-64
+cargo run --release -- --compile examples/mandelbrot/mandelbrot_large.lt
+cargo run                                       # REPL (interpreter)
 ```
 
-### Type Checking
-The type checking step is fully implemented for all expression types, with strict checking suitable for compilation and type inference from literals.
+The interpreter evaluates a `Value` tree with lexically chained call frames
+and stops runaway recursion at a call depth of 2000. The JIT compiles each
+function once, reference-counts every heap value under an explicit
+ownership rule, and links against a small Rust runtime (strings, lists, maps
+ordered by key, structs, closures). A runtime error in either backend exits
+with status 1; a type error exits 2 and a parse error 3, each with a
+`line, col` position.
+
+The REPL uses the interpreter. A line ending in `\`, or an unfinished
+statement, continues on the next line; history is kept in `~/.lift_history`.
 
 ## Installation
 
 ```bash
 git clone <repo-url> lift-lang && cd lift-lang
-./install.sh        # binaries + auto-detected editor support
+./install.sh        # lift-lang + lift-lsp binaries, plus VS Code / Neovim support if their tools are present
 ```
 
-This puts `lift-lang` and `lift-lsp` on your `PATH` and wires up VS Code and
-Neovim. For just the binaries: `cargo install --path .`. Full per-editor
-instructions (incl. Helix/Zed) are in **[INSTALL.md](INSTALL.md)**.
+For just the binaries: `cargo install --path .` (installs both). Per-editor
+instructions, including Helix and Zed, are in **[INSTALL.md](INSTALL.md)**.
 
-## Editor Support (LSP)
+## Editor support
 
-Lift ships a Language Server (`lift-lsp`) that reuses the parser and semantic
-analyzer to provide **live diagnostics** (syntax + type errors, with precise
-source spans) and **completion** (keywords, in-scope symbols, and built-in
-methods after `.`). Because it speaks LSP over stdio, any LSP-capable editor can
-use it.
+`lift-lsp` is a language server built on the same parser and checker, so its
+diagnostics are exactly the CLI's. It provides:
 
-- **VS Code**: [`editors/vscode/`](editors/vscode/README.md) — a client
+- **diagnostics** — syntax, name and type errors with precise ranges, kept in
+  version order while you type;
+- **completion** — keywords, symbols, and after `.` the methods of the
+  receiver's type (built-in and user-defined, alias-aware);
+- **hover** — the definition of the name under the cursor in Lift syntax;
+- **go-to-definition** for variables, parameters, functions, methods and types;
+- **document symbols** — an outline of definitions, nested by scope.
+
+Analysis runs on an isolated thread so a pathological file cannot take the
+server down. See **[docs/LSP.md](docs/LSP.md)** for how it works.
+
+- **VS Code**: [`editors/vscode/`](editors/vscode/README.md) — client
   extension plus a TextMate grammar for highlighting.
-- **Neovim**: [`editors/nvim/`](editors/nvim/README.md) — a drop-in plugin.
-- **Helix / Zed and other tree-sitter editors**:
-  [`tree-sitter-lift/`](tree-sitter-lift/README.md) — the canonical tree-sitter
-  grammar and highlight queries. Point the editor's LSP config at `lift-lsp`.
+- **Neovim**: [`editors/nvim/`](editors/nvim/README.md) — drop-in plugin
+  (LSP + tree-sitter highlighting).
+- **Helix, Zed and other tree-sitter editors**:
+  [`tree-sitter-lift/`](tree-sitter-lift/README.md) — the tree-sitter grammar
+  and highlight queries; point the editor's LSP config at `lift-lsp`.
 
 ```bash
-cargo test --test lsp_tests   # drive the server in-process: diagnostics, completion, hover, definition
+cargo test --test lsp_tests   # drives the server over an in-memory LSP transport
 ```
+
+## Development
+
+```bash
+cargo test                                   # unit, integration and LSP tests
+scripts/validate_compiler.sh                 # interpreter / JIT agreement on the corpus
+cargo fmt --all --check && cargo clippy --all-targets -- -D warnings
+cargo build --no-default-features            # interpreter + JIT only
+```
+
+CI (`.github/workflows/ci.yml`) runs all of the above plus a valgrind leak
+check of compiled programs. [CLAUDE.md](CLAUDE.md) is the working guide to
+the code base: commands, architecture, language reference, changelog and
+known limitations.
 
 ## Documentation
 
-- **[Syntax Reference (BNF)](docs/SYNTAX.md)** - Formal syntax specification in Backus-Naur Form
-- **[Language Guide (CLAUDE.md)](CLAUDE.md)** - Comprehensive development guide with examples
-- **[Documentation Index](docs/README.md)** - Complete documentation overview
-
-
-
-
-
+- [docs/SEMANTICS.md](docs/SEMANTICS.md) — the language rules, decided and tested.
+- [docs/SYNTAX.md](docs/SYNTAX.md) — the grammar in BNF, tokens, precedence.
+- [docs/LSP.md](docs/LSP.md) — the language server.
+- [docs/README.md](docs/README.md) — index of all living documents (guides on
+  mutability, parameters, methods, higher-order functions) and the archive of
+  historical reports.
+- [CLAUDE.md](CLAUDE.md) — developer guide.
