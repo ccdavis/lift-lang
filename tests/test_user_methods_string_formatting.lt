@@ -69,7 +69,10 @@ output('Chain 2:', name3.shout());              // 'CHARLIE!!!'
 
 // Test built-in + custom combination
 let msg3: Message = 'world';
-let result = msg3.upper().exclaim();
+// upper() returns Str, not Message; type the result as Message before
+// calling Message's methods on it (aliases are nominal for method lookup).
+let upper_msg3: Message = msg3.upper();
+let result = upper_msg3.exclaim();
 output('Built-in + custom:', result);           // 'WORLD!'
 
 output('String formatting tests completed')

@@ -209,6 +209,43 @@ pub struct StructDef {
     pub fields: Vec<Param>,
 }
 
+/// Renders a type the way it is written in Lift source: `Int`, `List of Str`,
+/// `Map of Str to Int`, `Fn(Int, Str): Bool`, `Range`, `Unit`; an alias or a
+/// struct by its name. This is the form every user-facing message uses.
+impl std::fmt::Display for DataType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DataType::Unsolved => write!(f, "?"),
+            DataType::Unit => write!(f, "Unit"),
+            DataType::Range => write!(f, "Range"),
+            DataType::Str => write!(f, "Str"),
+            DataType::Int => write!(f, "Int"),
+            DataType::Flt => write!(f, "Flt"),
+            DataType::Bool => write!(f, "Bool"),
+            DataType::List { element_type } => write!(f, "List of {element_type}"),
+            DataType::Map {
+                key_type,
+                value_type,
+            } => write!(f, "Map of {key_type} to {value_type}"),
+            DataType::Struct(def) => write!(f, "{}", def.name),
+            DataType::TypeRef(name) => write!(f, "{name}"),
+            DataType::Fn {
+                params,
+                return_type,
+            } => {
+                write!(f, "Fn(")?;
+                for (i, p) in params.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{p}")?;
+                }
+                write!(f, "): {return_type}")
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeywordArg {
     pub name: String,

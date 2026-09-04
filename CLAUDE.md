@@ -690,14 +690,14 @@ Test programs are located in the `tests/` directory:
 - `tests/type_checking_examples.lt` - Various type checking scenarios
 - `tests/test_negative_numbers.lt` - Tests negative number literals and operations
 - `tests/test_comments.lt` - Tests comment support with various scenarios
-- `tests/test_lists.lt` - List literal tests (contains error case)
+- `tests/test_lists_error.lt` - List literal tests (contains an error case)
 - `tests/test_lists_simple.lt` - List literal tests without errors
 - `tests/test_maps.lt` - Map literal tests
 - `tests/test_maps_simple.lt` - Map literal tests without errors
 - `tests/test_runtime_collections.lt` - Tests runtime collection behavior
 - `tests/test_type_resolution.lt` - Tests let binding type resolution
 - `tests/test_repl.lt` - Documents expected REPL behavior
-- `tests/simple_list.lt` - Simple empty list test case
+- `tests/test_empty_list_needs_annotation_error.lt` - Empty list without annotation (error case)
 - `tests/test_range.lt` - Tests for the new Range type
 - `tests/test_list_indexing_simple.lt` - Basic list indexing tests
 - `tests/test_list_indexing_final.lt` - Comprehensive list indexing tests

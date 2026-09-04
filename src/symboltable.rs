@@ -1,12 +1,52 @@
+//! The symbol table: scopes, the symbols and type definitions declared in
+//! them, and the checked type of every symbol.
+//!
+//! A symbol index is `(scope id, slot)`. Scope 0 is the program scope and
+//! holds the built-in methods (seeded by [`SymbolTable::add_builtins`]) under
+//! their dotted `Type.method` names. Every other scope records its parent, and
+//! name lookup walks that chain.
+//!
+//! Each symbol carries three things in parallel vectors: its compile-time
+//! value (`data`: the `Let` that declared a variable, the `Lambda` of a
+//! function), its checked type (`symbol_types`, written by the semantic
+//! analyser), and its runtime value (`runtime_value`, used by the tree-walking
+//! interpreter).
+
 use crate::semantic::CompileError;
 use crate::syntax::BuiltinMethod;
 use crate::syntax::DataType;
 use crate::syntax::Expr;
-use crate::syntax::LiteralData;
 use crate::syntax::{Function, Param, Span};
 use std::collections::HashMap;
 
-const TRACE: bool = false;
+/// Placeholder for a list's element type in a built-in method signature
+/// (`List.first(): T`). The analyser substitutes the receiver's element type
+/// for it when it checks a call.
+pub const ELEMENT_PLACEHOLDER: &str = "T";
+/// Placeholder for a map's key type in a built-in method signature.
+pub const KEY_PLACEHOLDER: &str = "K";
+/// Placeholder for a map's value type in a built-in method signature.
+pub const VALUE_PLACEHOLDER: &str = "V";
+
+fn placeholder(name: &str) -> DataType {
+    DataType::TypeRef(name.to_string())
+}
+
+fn list_of(element: DataType) -> DataType {
+    DataType::List {
+        element_type: Box::new(element),
+    }
+}
+
+/// The `Fn(...)` type of a function from its signature. Parameter and return
+/// types are kept exactly as declared (aliases are not resolved), so a method
+/// declared to return an alias keeps returning the alias.
+pub fn function_type(func: &Function) -> DataType {
+    DataType::Fn {
+        params: func.params.iter().map(|p| p.data_type.clone()).collect(),
+        return_type: Box::new(func.return_type.clone()),
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Scope {
@@ -18,6 +58,11 @@ pub struct Scope {
     pub index: HashMap<String, usize>,
     pub type_name: HashMap<usize, String>,
     pub type_index: HashMap<String, usize>,
+    /// The checked type of each symbol, parallel to `data`. Starts as the
+    /// declared type (or `Unsolved`) and is finalised by the analyser.
+    pub symbol_types: Vec<DataType>,
+    /// Source span of each type definition, parallel to `types`.
+    pub type_spans: Vec<Span>,
 }
 
 impl Scope {
@@ -26,6 +71,15 @@ impl Scope {
             println!("{} : {}", kv.0, kv.1);
         }
     }
+}
+
+/// A snapshot of the table's shape, taken with [`SymbolTable::checkpoint`] so
+/// that [`SymbolTable::rollback`] can undo everything added afterwards.
+#[derive(Clone, Debug)]
+pub struct Checkpoint {
+    scopes: usize,
+    symbols: Vec<usize>,
+    types: Vec<usize>,
 }
 
 pub struct SymbolTable(Vec<Scope>);
@@ -43,213 +97,115 @@ impl SymbolTable {
         symbols
     }
 
-    /// Add built-in methods to the symbol table
+    /// Add the built-in methods to scope 0, once.
+    ///
+    /// Each is registered with its parameters and return type so calls are
+    /// checked like calls to user methods. Receiver-dependent types use the
+    /// placeholders [`ELEMENT_PLACEHOLDER`], [`KEY_PLACEHOLDER`] and
+    /// [`VALUE_PLACEHOLDER`], which the analyser replaces with the receiver's
+    /// element, key and value types.
     pub fn add_builtins(&mut self) -> Result<(), CompileError> {
-        // Check if builtins have already been added
         if self.find_index_reachable_from("Str.upper", 0).is_some() {
-            // Built-ins already added
             return Ok(());
         }
 
-        // === String Methods ===
+        let t = placeholder(ELEMENT_PLACEHOLDER);
+        let k = placeholder(KEY_PLACEHOLDER);
+        let v = placeholder(VALUE_PLACEHOLDER);
+        let list_t = list_of(t.clone());
+        let map_kv = DataType::Map {
+            key_type: Box::new(k.clone()),
+            value_type: Box::new(v.clone()),
+        };
 
-        // Str.upper() -> Str
-        self.add_builtin_method("Str", "upper", DataType::Str, DataType::Str)?;
-
-        // Str.lower() -> Str
-        self.add_builtin_method("Str", "lower", DataType::Str, DataType::Str)?;
-
-        // Str.substring(start: Int, end: Int) -> Str
-        self.add_builtin_method_with_params(
+        // === String methods ===
+        self.add_builtin_method("Str", "upper", DataType::Str, vec![], DataType::Str)?;
+        self.add_builtin_method("Str", "lower", DataType::Str, vec![], DataType::Str)?;
+        self.add_builtin_method(
             "Str",
             "substring",
             DataType::Str,
             vec![("start", DataType::Int), ("end", DataType::Int)],
             DataType::Str,
         )?;
-
-        // Str.contains(substring: Str) -> Bool
-        self.add_builtin_method_with_params(
+        self.add_builtin_method(
             "Str",
             "contains",
             DataType::Str,
             vec![("substring", DataType::Str)],
             DataType::Bool,
         )?;
-
-        // Str.trim() -> Str
-        self.add_builtin_method("Str", "trim", DataType::Str, DataType::Str)?;
-
-        // Str.split(delimiter: Str) -> List of Str
-        self.add_builtin_method_with_params(
+        self.add_builtin_method("Str", "trim", DataType::Str, vec![], DataType::Str)?;
+        self.add_builtin_method(
             "Str",
             "split",
             DataType::Str,
             vec![("delimiter", DataType::Str)],
-            DataType::List {
-                element_type: Box::new(DataType::Str),
-            },
+            list_of(DataType::Str),
         )?;
-
-        // Str.replace(old: Str, new: Str) -> Str
-        self.add_builtin_method_with_params(
+        self.add_builtin_method(
             "Str",
             "replace",
             DataType::Str,
             vec![("old", DataType::Str), ("new", DataType::Str)],
             DataType::Str,
         )?;
-
-        // Str.starts_with(prefix: Str) -> Bool
-        self.add_builtin_method_with_params(
+        self.add_builtin_method(
             "Str",
             "starts_with",
             DataType::Str,
             vec![("prefix", DataType::Str)],
             DataType::Bool,
         )?;
-
-        // Str.ends_with(suffix: Str) -> Bool
-        self.add_builtin_method_with_params(
+        self.add_builtin_method(
             "Str",
             "ends_with",
             DataType::Str,
             vec![("suffix", DataType::Str)],
             DataType::Bool,
         )?;
+        self.add_builtin_method("Str", "is_empty", DataType::Str, vec![], DataType::Bool)?;
 
-        // Str.is_empty() -> Bool
-        self.add_builtin_method("Str", "is_empty", DataType::Str, DataType::Bool)?;
-
-        // === List Methods ===
-
-        // List.first() -> Unsolved (will be resolved based on list element type)
+        // === List methods (receiver `List of T`) ===
+        self.add_builtin_method("List", "first", list_t.clone(), vec![], t.clone())?;
+        self.add_builtin_method("List", "last", list_t.clone(), vec![], t.clone())?;
         self.add_builtin_method(
-            "List",
-            "first",
-            DataType::List {
-                element_type: Box::new(DataType::Unsolved),
-            },
-            DataType::Unsolved,
-        )?;
-
-        // List.last() -> Unsolved (will be resolved based on list element type)
-        self.add_builtin_method(
-            "List",
-            "last",
-            DataType::List {
-                element_type: Box::new(DataType::Unsolved),
-            },
-            DataType::Unsolved,
-        )?;
-
-        // List.contains(item: T) -> Bool
-        self.add_builtin_method_with_params(
             "List",
             "contains",
-            DataType::List {
-                element_type: Box::new(DataType::Unsolved),
-            },
-            vec![("item", DataType::Unsolved)],
+            list_t.clone(),
+            vec![("item", t.clone())],
             DataType::Bool,
         )?;
-
-        // List.slice(start: Int, end: Int) -> List of T
-        self.add_builtin_method_with_params(
-            "List",
-            "slice",
-            DataType::List {
-                element_type: Box::new(DataType::Unsolved),
-            },
-            vec![("start", DataType::Int), ("end", DataType::Int)],
-            DataType::List {
-                element_type: Box::new(DataType::Unsolved),
-            },
-        )?;
-
-        // List.reverse() -> List of T
         self.add_builtin_method(
             "List",
-            "reverse",
-            DataType::List {
-                element_type: Box::new(DataType::Unsolved),
-            },
-            DataType::List {
-                element_type: Box::new(DataType::Unsolved),
-            },
+            "slice",
+            list_t.clone(),
+            vec![("start", DataType::Int), ("end", DataType::Int)],
+            list_t.clone(),
         )?;
-
-        // List.join(separator: Str) -> Str (only for List of Str)
-        self.add_builtin_method_with_params(
+        self.add_builtin_method("List", "reverse", list_t.clone(), vec![], list_t.clone())?;
+        // `join` is only defined on `List of Str`; the analyser checks the
+        // receiver's element type separately.
+        self.add_builtin_method(
             "List",
             "join",
-            DataType::List {
-                element_type: Box::new(DataType::Str),
-            },
+            list_of(DataType::Str),
             vec![("separator", DataType::Str)],
             DataType::Str,
         )?;
+        self.add_builtin_method("List", "is_empty", list_t, vec![], DataType::Bool)?;
 
-        // List.is_empty() -> Bool
+        // === Map methods (receiver `Map of K to V`) ===
+        self.add_builtin_method("Map", "keys", map_kv.clone(), vec![], list_of(k.clone()))?;
+        self.add_builtin_method("Map", "values", map_kv.clone(), vec![], list_of(v))?;
         self.add_builtin_method(
-            "List",
-            "is_empty",
-            DataType::List {
-                element_type: Box::new(DataType::Unsolved),
-            },
-            DataType::Bool,
-        )?;
-
-        // === Map Methods ===
-
-        // Map.keys() -> List of K
-        self.add_builtin_method(
-            "Map",
-            "keys",
-            DataType::Map {
-                key_type: Box::new(DataType::Unsolved),
-                value_type: Box::new(DataType::Unsolved),
-            },
-            DataType::List {
-                element_type: Box::new(DataType::Unsolved),
-            },
-        )?;
-
-        // Map.values() -> List of V
-        self.add_builtin_method(
-            "Map",
-            "values",
-            DataType::Map {
-                key_type: Box::new(DataType::Unsolved),
-                value_type: Box::new(DataType::Unsolved),
-            },
-            DataType::List {
-                element_type: Box::new(DataType::Unsolved),
-            },
-        )?;
-
-        // Map.contains_key(key: K) -> Bool
-        self.add_builtin_method_with_params(
             "Map",
             "contains_key",
-            DataType::Map {
-                key_type: Box::new(DataType::Unsolved),
-                value_type: Box::new(DataType::Unsolved),
-            },
-            vec![("key", DataType::Unsolved)],
+            map_kv.clone(),
+            vec![("key", k)],
             DataType::Bool,
         )?;
-
-        // Map.is_empty() -> Bool
-        self.add_builtin_method(
-            "Map",
-            "is_empty",
-            DataType::Map {
-                key_type: Box::new(DataType::Unsolved),
-                value_type: Box::new(DataType::Unsolved),
-            },
-            DataType::Bool,
-        )?;
+        self.add_builtin_method("Map", "is_empty", map_kv, vec![], DataType::Bool)?;
 
         Ok(())
     }
@@ -259,38 +215,18 @@ impl SymbolTable {
         type_name: &str,
         method_name: &str,
         receiver_type: DataType,
-        return_type: DataType,
-    ) -> Result<(), CompileError> {
-        self.add_builtin_method_with_params(
-            type_name,
-            method_name,
-            receiver_type,
-            vec![],
-            return_type,
-        )
-    }
-
-    fn add_builtin_method_with_params(
-        &mut self,
-        type_name: &str,
-        method_name: &str,
-        receiver_type: DataType,
         additional_params: Vec<(&str, DataType)>,
         return_type: DataType,
     ) -> Result<(), CompileError> {
         let full_name = format!("{}.{}", type_name, method_name);
 
-        // Create a self parameter
-        let self_param = Param {
+        let mut all_params = vec![Param {
             name: "self".to_string(),
-            data_type: receiver_type.clone(),
+            data_type: receiver_type,
             index: (0, 0),
             copy: false,
             span: Span::NONE,
-        };
-
-        // Create additional parameters
-        let mut all_params = vec![self_param];
+        }];
         for (param_name, param_type) in additional_params {
             all_params.push(Param {
                 name: param_name.to_string(),
@@ -301,32 +237,31 @@ impl SymbolTable {
             });
         }
 
-        // Create a function definition for the built-in
         let builtin = BuiltinMethod::from_name(type_name, method_name);
+        debug_assert!(
+            builtin.is_some(),
+            "{full_name} is not in BuiltinMethod::ALL"
+        );
         let func = Function {
             params: all_params,
-            return_type: return_type.clone(),
-            body: Box::new(Expr::Unit), // Body doesn't matter - interpreter handles it
+            return_type,
+            body: Box::new(Expr::Unit), // The backends implement the body.
             receiver_type: Some(type_name.to_string()),
             builtin,
-        };
-
-        let lambda = Expr::Lambda {
-            value: func,
-            environment: 0,
-            span: Span::NONE,
         };
 
         let def_func = Expr::DefineFunction {
             fn_name: full_name.clone(),
             index: (0, 0),
-            value: Box::new(lambda),
+            value: Box::new(Expr::Lambda {
+                value: func,
+                environment: 0,
+                span: Span::NONE,
+            }),
             span: Span::NONE,
         };
 
-        // Add to global scope (scope 0)
         self.add_symbol(&full_name, def_func, 0)?;
-
         Ok(())
     }
 
@@ -339,71 +274,86 @@ impl SymbolTable {
 
     pub fn create_scope(&mut self, parent: Option<usize>) -> usize {
         self.0.push(Scope::new(parent));
-        if TRACE {
-            println!("Add scope {} with parent {:?}", self.0.len() - 1, &parent);
-        }
         self.0.len() - 1
     }
 
-    // Determine if a symbol is in the current scope or any of its parent scopes.
+    /// The parent of `scope`, or `None` for the program scope.
+    pub fn scope_parent(&self, scope: usize) -> Option<usize> {
+        self.0.get(scope).and_then(|s| s.parent)
+    }
+
+    /// Whether `scope` is `ancestor` itself or nested (at any depth) inside it.
+    pub fn scope_is_within(&self, scope: usize, ancestor: usize) -> bool {
+        let mut current = Some(scope);
+        while let Some(s) = current {
+            if s == ancestor {
+                return true;
+            }
+            current = self.scope_parent(s);
+        }
+        false
+    }
+
+    /// Slot of `symbol_name` in exactly `current_scope_id` (no parent walk).
     pub fn get_index_in_scope(&self, symbol_name: &str, current_scope_id: usize) -> Option<usize> {
         self.0[current_scope_id].get_index(symbol_name)
     }
 
+    /// Find `symbol_name` in `current_scope_id` or the nearest enclosing scope
+    /// that declares it.
     pub fn find_index_reachable_from(
         &self,
         symbol_name: &str,
         current_scope_id: usize,
     ) -> Option<(usize, usize)> {
-        if TRACE {
-            println!("Find  index for {symbol_name} in scope {current_scope_id}")
-        }
-        match self.get_index_in_scope(symbol_name, current_scope_id) {
-            Some(index) => Some((current_scope_id, index)),
-            None => {
-                let parent_scope_id = self.0[current_scope_id].parent;
-                match parent_scope_id {
-                    None => None,
-                    Some(scope_id) => self.find_index_reachable_from(symbol_name, scope_id),
-                }
+        let mut scope = Some(current_scope_id);
+        while let Some(s) = scope {
+            if let Some(index) = self.0[s].get_index(symbol_name) {
+                return Some((s, index));
             }
+            scope = self.0[s].parent;
         }
+        None
     }
 
+    /// Register the type definition `name = value` in `scope`.
     pub fn add_type(
         &mut self,
         name: &str,
         value: &DataType,
         scope: usize,
+        span: Span,
     ) -> Result<usize, CompileError> {
-        let added_index = self.0[scope].add_type(name, value.clone());
-        if TRACE {
-            println!(
-                "Added '{}' to symbol table:scope {},  at index {:?} with value '{:?}'",
-                name,
-                &scope,
-                &added_index,
-                &value.clone()
-            )
-        }
-        added_index
+        self.0[scope].add_type(name, value.clone(), span)
     }
 
+    /// Look `name` up as a type in `scope` or any enclosing scope.
     pub fn lookup_type(&self, name: &str, scope: usize) -> Option<DataType> {
-        // First check current scope
-        if let Some(index) = self.0[scope].type_index.get(name) {
-            return self.0[scope].types.get(*index).cloned();
-        }
+        self.lookup_type_with_scope(name, scope).map(|(_, t)| t)
+    }
 
-        // Then check parent scopes
-        let mut current_scope = scope;
-        while current_scope > 0 {
-            current_scope -= 1;
-            if let Some(index) = self.0[current_scope].type_index.get(name) {
-                return self.0[current_scope].types.get(*index).cloned();
+    /// Like [`SymbolTable::lookup_type`], also returning the scope that
+    /// defines the type — the scope its definition must be resolved in.
+    pub fn lookup_type_with_scope(&self, name: &str, scope: usize) -> Option<(usize, DataType)> {
+        let mut current = Some(scope);
+        while let Some(s) = current {
+            if let Some(index) = self.0[s].type_index.get(name) {
+                return self.0[s].types.get(*index).cloned().map(|t| (s, t));
             }
+            current = self.0[s].parent;
         }
+        None
+    }
 
+    /// Source span of the definition of type `name` as seen from `scope`.
+    pub fn type_span(&self, name: &str, scope: usize) -> Option<Span> {
+        let mut current = Some(scope);
+        while let Some(s) = current {
+            if let Some(index) = self.0[s].type_index.get(name) {
+                return self.0[s].type_spans.get(*index).copied();
+            }
+            current = self.0[s].parent;
+        }
         None
     }
 
@@ -454,8 +404,6 @@ impl SymbolTable {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for (scope_id, scope) in self.0.iter().enumerate() {
-            // Walk symbols in definition order so the result is deterministic
-            // (`name` is a HashMap keyed by symbol id).
             for sym_id in 0..scope.data.len() {
                 let Some(name) = scope.name.get(&sym_id) else {
                     continue;
@@ -477,23 +425,27 @@ impl SymbolTable {
         out
     }
 
+    /// Declare `name` in `scope` with compile-time value `value`. The symbol's
+    /// type starts as the value's declared type: the annotation of a `Let`, the
+    /// signature of a `Lambda`; `Unsolved` otherwise, until the analyser sets it.
     pub fn add_symbol(
         &mut self,
         name: &str,
         value: Expr,
         scope: usize,
     ) -> Result<usize, CompileError> {
-        let added_index = self.0[scope].add(name, value.clone());
-        if TRACE {
-            println!(
-                "Added '{}' to symbol table:scope {},  at index {:?} with value '{:?}'",
-                name,
-                &scope,
-                &added_index,
-                &value.clone()
-            )
+        self.0[scope].add(name, value)
+    }
+
+    /// Record the checked type of a symbol.
+    pub fn set_symbol_type(&mut self, index: &(usize, usize), data_type: DataType) {
+        if let Some(slot) = self
+            .0
+            .get_mut(index.0)
+            .and_then(|s| s.symbol_types.get_mut(index.1))
+        {
+            *slot = data_type;
         }
-        added_index
     }
 
     pub fn update_compiletime_symbol_value(&mut self, value: Expr, index: &(usize, usize)) {
@@ -520,39 +472,56 @@ impl SymbolTable {
         self.0.get(index.0)?.data.get(index.1)
     }
 
+    /// The name a symbol was declared under.
+    pub fn symbol_name(&self, index: &(usize, usize)) -> Option<&str> {
+        self.0.get(index.0)?.name.get(&index.1).map(|s| s.as_str())
+    }
+
+    /// The checked type of a symbol; `None` only for an index that does not
+    /// exist. `Unsolved` means the analyser has not (or could not) type it.
     pub fn get_symbol_type(&self, index: &(usize, usize)) -> Option<DataType> {
-        let expr = self.0.get(index.0)?.data.get(index.1)?;
-        match expr {
-            Expr::Let {
-                data_type,
-                value,
-                mutable: _,
-                ..
-            } => {
-                // If type annotation is provided, use it; otherwise infer from value
-                if !matches!(data_type, DataType::Unsolved) {
-                    Some(data_type.clone())
-                } else {
-                    // Try to infer type from value
-                    match value.as_ref() {
-                        Expr::Literal { value: l, .. } => Some(match l {
-                            LiteralData::Int(_) => DataType::Int,
-                            LiteralData::Flt(_) => DataType::Flt,
-                            LiteralData::Str(_) => DataType::Str,
-                            LiteralData::Bool(_) => DataType::Bool,
-                        }),
-                        _ => Some(DataType::Unsolved),
-                    }
+        self.0.get(index.0)?.symbol_types.get(index.1).cloned()
+    }
+
+    /// Symbols whose checked type is still (partly) `Unsolved`, as
+    /// `(name, span of the declaration)`. Empty after a successful analysis.
+    pub fn unresolved_symbols(&self) -> Vec<(String, Span)> {
+        self.unresolved_symbols_since(&Checkpoint {
+            scopes: 0,
+            symbols: Vec::new(),
+            types: Vec::new(),
+        })
+    }
+
+    /// Like [`SymbolTable::unresolved_symbols`], restricted to the symbols
+    /// added after `checkpoint` was taken — those an analysis pass is
+    /// responsible for. (A REPL table may keep placeholders of statements
+    /// that failed earlier; they are the REPL's to roll back.)
+    pub fn unresolved_symbols_since(&self, checkpoint: &Checkpoint) -> Vec<(String, Span)> {
+        let mut out = Vec::new();
+        for (scope_id, scope) in self.0.iter().enumerate() {
+            let first_new = if scope_id < checkpoint.scopes {
+                checkpoint.symbols.get(scope_id).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            for (slot, data_type) in scope.symbol_types.iter().enumerate().skip(first_new) {
+                if crate::semantic::typecheck::contains_unsolved(data_type) {
+                    let name = scope.name.get(&slot).cloned().unwrap_or_default();
+                    let span = scope.data.get(slot).map(Expr::span).unwrap_or(Span::NONE);
+                    out.push((name, span));
                 }
             }
-            Expr::Lambda { value: _func, .. } => Some(DataType::Unsolved), // Functions don't have a simple type yet
-            Expr::Unit => {
-                // This might be a function parameter placeholder
-                // Look for the parameter's type in the parent scope's function definition
-                Some(DataType::Unsolved)
-            }
-            _ => None,
         }
+        out
+    }
+
+    /// Whether the symbol is a function or method (as opposed to a variable).
+    pub fn is_function(&self, index: &(usize, usize)) -> bool {
+        matches!(
+            self.get_symbol_value(index),
+            Some(Expr::Lambda { .. } | Expr::DefineFunction { .. })
+        )
     }
 
     pub fn is_mutable(&self, index: &(usize, usize)) -> bool {
@@ -563,6 +532,31 @@ impl SymbolTable {
         match expr {
             Some(Expr::Let { mutable, .. }) => *mutable,
             _ => false,
+        }
+    }
+
+    /// Snapshot the table so a later [`SymbolTable::rollback`] can undo every
+    /// scope, symbol and type definition added after this point. The REPL uses
+    /// this to discard the effects of a statement that failed analysis.
+    pub fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            scopes: self.0.len(),
+            symbols: self.0.iter().map(|s| s.data.len()).collect(),
+            types: self.0.iter().map(|s| s.types.len()).collect(),
+        }
+    }
+
+    /// Restore the shape recorded by `checkpoint`: scopes created since are
+    /// dropped, and symbols and types added since are removed from the scopes
+    /// that remain. Values of pre-existing symbols are left as they are.
+    pub fn rollback(&mut self, checkpoint: Checkpoint) {
+        self.0.truncate(checkpoint.scopes);
+        for (scope, (&symbols, &types)) in self
+            .0
+            .iter_mut()
+            .zip(checkpoint.symbols.iter().zip(checkpoint.types.iter()))
+        {
+            scope.truncate(symbols, types);
         }
     }
 }
@@ -578,6 +572,8 @@ impl Scope {
             type_name: HashMap::new(),
             index: HashMap::new(),
             type_index: HashMap::new(),
+            symbol_types: Vec::new(),
+            type_spans: Vec::new(),
         }
     }
 
@@ -585,15 +581,29 @@ impl Scope {
         self.index.get(name).copied()
     }
 
+    /// The type a symbol starts with, read off its compile-time value.
+    fn initial_type(value: &Expr) -> DataType {
+        match value {
+            Expr::Let { data_type, .. } => data_type.clone(),
+            Expr::Lambda { value: func, .. } => function_type(func),
+            Expr::DefineFunction { value, .. } => match value.as_ref() {
+                Expr::Lambda { value: func, .. } => function_type(func),
+                _ => DataType::Unsolved,
+            },
+            _ => DataType::Unsolved,
+        }
+    }
+
     pub fn add(&mut self, name: &str, value: Expr) -> Result<usize, CompileError> {
         if self.index.contains_key(name) {
             Err(CompileError::name(
                 &format!("Symbol already defined in this scope: {name}"),
-                (0, 0),
+                Span::NONE,
             ))
         } else {
-            self.data.push(value.clone());
+            self.symbol_types.push(Self::initial_type(&value));
             self.runtime_value.push(value.copy_to_runtime_data());
+            self.data.push(value);
             let new_index = self.data.len() - 1;
             self.index.insert(name.to_string(), new_index);
             self.name.insert(new_index, name.to_string());
@@ -601,18 +611,140 @@ impl Scope {
         }
     }
 
-    pub fn add_type(&mut self, name: &str, value: DataType) -> Result<usize, CompileError> {
+    pub fn add_type(
+        &mut self,
+        name: &str,
+        value: DataType,
+        span: Span,
+    ) -> Result<usize, CompileError> {
         if self.type_index.contains_key(name) {
             Err(CompileError::name(
                 &format!("Type already defined in this scope: {name}"),
-                (0, 0),
+                Span::NONE,
             ))
         } else {
-            self.types.push(value.clone());
+            self.types.push(value);
+            self.type_spans.push(span);
             let new_index = self.types.len() - 1;
             self.type_index.insert(name.to_string(), new_index);
             self.type_name.insert(new_index, name.to_string());
             Ok(new_index)
         }
+    }
+
+    /// Drop every symbol from slot `symbols` on and every type from slot
+    /// `types` on.
+    fn truncate(&mut self, symbols: usize, types: usize) {
+        for slot in symbols..self.data.len() {
+            if let Some(name) = self.name.remove(&slot) {
+                self.index.remove(&name);
+            }
+        }
+        self.data.truncate(symbols);
+        self.runtime_value.truncate(symbols);
+        self.symbol_types.truncate(symbols);
+
+        for slot in types..self.types.len() {
+            if let Some(name) = self.type_name.remove(&slot) {
+                self.type_index.remove(&name);
+            }
+        }
+        self.types.truncate(types);
+        self.type_spans.truncate(types);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syntax::LiteralData;
+
+    fn let_expr(name: &str, value: i64) -> Expr {
+        Expr::Let {
+            var_name: name.to_string(),
+            data_type: DataType::Int,
+            value: Box::new(Expr::literal(LiteralData::Int(value))),
+            index: (0, 0),
+            mutable: false,
+            span: Span::NONE,
+        }
+    }
+
+    #[test]
+    fn rollback_restores_scopes_symbols_and_types() {
+        let mut table = SymbolTable::new();
+        table.add_symbol("kept", let_expr("kept", 1), 0).unwrap();
+        table
+            .add_type("Kept", &DataType::Int, 0, Span::NONE)
+            .unwrap();
+
+        let checkpoint = table.checkpoint();
+
+        table.add_symbol("gone", let_expr("gone", 2), 0).unwrap();
+        table
+            .add_type("Gone", &DataType::Str, 0, Span::NONE)
+            .unwrap();
+        let inner = table.create_scope(Some(0));
+        table
+            .add_symbol("inner", let_expr("inner", 3), inner)
+            .unwrap();
+        assert_eq!(table.scope_count(), 2);
+
+        table.rollback(checkpoint);
+
+        assert_eq!(table.scope_count(), 1);
+        assert_eq!(table.find_index_reachable_from("kept", 0), Some((0, 0)));
+        assert!(table.find_index_reachable_from("gone", 0).is_none());
+        assert_eq!(table.lookup_type("Kept", 0), Some(DataType::Int));
+        assert!(table.lookup_type("Gone", 0).is_none());
+        assert_eq!(table.get_symbol_type(&(0, 0)), Some(DataType::Int));
+        assert!(table.get_symbol_type(&(0, 1)).is_none());
+
+        // The freed slots are reusable and a re-added name is not a duplicate.
+        assert_eq!(table.add_symbol("gone", let_expr("gone", 4), 0).unwrap(), 1);
+        table
+            .add_type("Gone", &DataType::Bool, 0, Span::NONE)
+            .unwrap();
+        assert_eq!(table.lookup_type("Gone", 0), Some(DataType::Bool));
+    }
+
+    #[test]
+    fn lookup_type_follows_the_parent_chain_not_scope_ids() {
+        let mut table = SymbolTable::new();
+        table
+            .add_type("Outer", &DataType::Int, 0, Span::NONE)
+            .unwrap();
+        let sibling_a = table.create_scope(Some(0));
+        let sibling_b = table.create_scope(Some(0));
+        let nested_in_b = table.create_scope(Some(sibling_b));
+        table
+            .add_type("OnlyInA", &DataType::Str, sibling_a, Span::NONE)
+            .unwrap();
+
+        assert_eq!(table.lookup_type("Outer", nested_in_b), Some(DataType::Int));
+        assert_eq!(table.lookup_type("OnlyInA", sibling_a), Some(DataType::Str));
+        // Scope ids alone would make sibling A's type visible from B's subtree.
+        assert!(table.lookup_type("OnlyInA", sibling_b).is_none());
+        assert!(table.lookup_type("OnlyInA", nested_in_b).is_none());
+        assert!(table.scope_is_within(nested_in_b, sibling_b));
+        assert!(!table.scope_is_within(nested_in_b, sibling_a));
+    }
+
+    #[test]
+    fn builtins_are_registered_with_parameters() {
+        let mut table = SymbolTable::new();
+        table.add_builtins().unwrap();
+        for (type_name, method_name, _) in BuiltinMethod::ALL {
+            let index = table
+                .find_index_reachable_from(&format!("{type_name}.{method_name}"), 0)
+                .unwrap_or_else(|| panic!("{type_name}.{method_name} not registered"));
+            assert!(table.is_function(&index));
+            assert!(matches!(
+                table.get_symbol_type(&index),
+                Some(DataType::Fn { .. })
+            ));
+        }
+        // Registering twice is a no-op, not a duplicate-symbol error.
+        table.add_builtins().unwrap();
     }
 }

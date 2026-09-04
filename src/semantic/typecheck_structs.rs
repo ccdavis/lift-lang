@@ -1,227 +1,221 @@
-// Struct Type Checking
-//
-// Typing rules for struct literals, field access, and field assignment, plus
-// `type` definitions.
-//
-// A struct value's static type is a `TypeRef(name)`; the field list lives in
-// the symbol table under that name, so most of the work here is resolving the
-// reference before looking a field up.
+//! Struct rules: literals, field access and field assignment.
+//!
+//! A struct value's static type is `TypeRef(name)`; the field list lives in
+//! the symbol table under that name. Struct types are nominal: a `P` is never
+//! a `Q`, however alike their fields.
 
-use super::typecheck::typecheck;
-use super::{resolve_type, types_compatible, CompileError};
-use crate::symboltable::SymbolTable;
-use crate::syntax::{DataType, Expr, Span};
+use super::typecheck::Checker;
+use super::CompileError;
+use crate::syntax::{DataType, Expr, KeywordArg, Span, StructDef};
 
-/// `Point(x: 1, y: 2)` — every declared field must be supplied exactly once
-/// with a compatible type, and no undeclared fields may appear.
-pub(crate) fn struct_literal(
-    type_name: &str,
-    fields: &[(String, Expr)],
-    span: Span,
-    symbols: &SymbolTable,
-    scope: usize,
-) -> Result<DataType, CompileError> {
-    // Look up the struct type definition
-    let struct_def = symbols
-        .lookup_type(type_name, scope)
-        .ok_or_else(|| CompileError::name(&format!("Unknown struct type: {}", type_name), span))?;
-
-    // Extract field definitions from the struct type
-    let expected_fields = match struct_def {
-        DataType::Struct(def) => def.fields,
-        _ => {
-            return Err(CompileError::typecheck(
-                &format!("{} is not a struct type", type_name),
+impl Checker<'_> {
+    /// The definition of struct `type_name` as seen from `scope`.
+    fn struct_def(
+        &self,
+        type_name: &str,
+        scope: usize,
+        span: Span,
+    ) -> Result<StructDef, CompileError> {
+        match self.resolve(&DataType::TypeRef(type_name.to_string()), scope, span)? {
+            DataType::Struct(def) => Ok(*def),
+            _ => Err(CompileError::typecheck(
+                &format!("{type_name} is not a struct type"),
                 span,
-            ))
+            )),
         }
-    };
+    }
 
-    // Build a map of field names to their expected types. Entries are removed
-    // as they're supplied, so whatever remains is a missing field.
-    let mut expected_field_map: std::collections::HashMap<String, DataType> = expected_fields
-        .iter()
-        .map(|param| (param.name.clone(), param.data_type.clone()))
-        .collect();
+    /// Check the field values of a struct literal, in source order, then
+    /// bind each to the field of that name: unknown, duplicate and missing
+    /// fields are errors, and each value must be compatible with its field.
+    pub(crate) fn struct_fields(
+        &mut self,
+        type_name: &str,
+        fields: &mut [KeywordArg],
+        span: Span,
+        scope: usize,
+    ) -> Result<(), CompileError> {
+        let def = self.struct_def(type_name, scope, span)?;
+        let value_types: Vec<DataType> = fields
+            .iter_mut()
+            .map(|field| self.check(&mut field.value, scope))
+            .collect::<Result<_, _>>()?;
 
-    // Check that all provided fields exist and have correct types
-    for (field_name, field_value) in fields {
-        if let Some(expected_type) = expected_field_map.remove(field_name) {
-            // Type check the field value
-            let actual_type = typecheck(field_value, symbols, scope)?;
-
-            // Resolve type aliases for comparison
-            let resolved_expected = if matches!(&expected_type, DataType::TypeRef(_)) {
-                resolve_type(&expected_type, symbols, scope)?
-            } else {
-                expected_type.clone()
+        let mut seen: Vec<&str> = Vec::new();
+        for (field, value_type) in fields.iter().zip(&value_types) {
+            let Some(declared) = def.fields.iter().find(|p| p.name == field.name) else {
+                return Err(CompileError::name(
+                    &format!("struct '{type_name}' has no field named '{}'", field.name),
+                    field.span,
+                ));
             };
-            let resolved_actual = if matches!(&actual_type, DataType::TypeRef(_)) {
-                resolve_type(&actual_type, symbols, scope)?
-            } else {
-                actual_type.clone()
-            };
-
-            if !types_compatible(&resolved_expected, &resolved_actual) {
-                return Err(CompileError::typecheck(
-                    &format!(
-                        "Field '{}' in struct '{}' has wrong type: expected {:?}, got {:?}",
-                        field_name, type_name, expected_type, actual_type
-                    ),
-                    field_value.span(),
+            if seen.contains(&field.name.as_str()) {
+                return Err(CompileError::structure(
+                    &format!("field '{}' given more than once", field.name),
+                    field.span,
                 ));
             }
-        } else {
-            return Err(CompileError::typecheck(
-                &format!("Struct '{}' has no field named '{}'", type_name, field_name),
-                field_value.span(),
-            ));
+            seen.push(&field.name);
+            if matches!(value_type, DataType::Unit) {
+                return Err(CompileError::typecheck(
+                    &format!(
+                        "field '{}' of struct '{type_name}' has no value (type Unit)",
+                        field.name
+                    ),
+                    field.value.span(),
+                ));
+            }
+            self.compatible(
+                &declared.data_type,
+                value_type,
+                scope,
+                field.value.span(),
+                &format!(
+                    "type mismatch for field '{}' of struct '{type_name}'",
+                    field.name
+                ),
+            )?;
         }
-    }
 
-    // Check that all required fields were provided
-    if !expected_field_map.is_empty() {
-        let missing_fields: Vec<_> = expected_field_map.keys().collect();
-        return Err(CompileError::typecheck(
-            &format!(
-                "Struct '{}' is missing required fields: {:?}",
-                type_name, missing_fields
-            ),
-            span,
-        ));
-    }
-
-    // Return the struct type
-    Ok(DataType::TypeRef(type_name.to_string()))
-}
-
-/// A struct value produced by the interpreter; its type is already determined.
-pub(crate) fn runtime_struct(type_name: &str) -> Result<DataType, CompileError> {
-    Ok(DataType::TypeRef(type_name.to_string()))
-}
-
-/// `s.field` — resolves the receiver to a struct definition and yields the
-/// field's declared type.
-pub(crate) fn field_access(
-    expr: &Expr,
-    field_name: &str,
-    span: Span,
-    symbols: &SymbolTable,
-    scope: usize,
-) -> Result<DataType, CompileError> {
-    // 1. Type check the expression
-    let expr_type = typecheck(expr, symbols, scope)?;
-
-    // 2. Resolve if it's a TypeRef
-    let resolved_type = if matches!(&expr_type, DataType::TypeRef(_)) {
-        resolve_type(&expr_type, symbols, scope)?
-    } else {
-        expr_type.clone()
-    };
-
-    // 3. Verify it's a struct and get field type
-    match resolved_type {
-        DataType::Struct(def) => {
-            // 4. Find the field and return its type
-            def.fields
-                .iter()
-                .find(|p| p.name == *field_name)
-                .map(|p| p.data_type.clone())
-                .ok_or_else(|| {
-                    CompileError::typecheck(&format!("Struct has no field '{}'", field_name), span)
-                })
-        }
-        _ => Err(CompileError::typecheck(
-            &format!(
-                "Cannot access field '{}' on non-struct type {:?}",
-                field_name, expr_type
-            ),
-            span,
-        )),
-    }
-}
-
-/// `s.field := v` — requires a mutable receiver and a value compatible with the
-/// field's declared type. Yields no value.
-pub(crate) fn field_assign(
-    expr: &Expr,
-    field_name: &str,
-    value: &Expr,
-    index: &(usize, usize),
-    span: Span,
-    symbols: &SymbolTable,
-    scope: usize,
-) -> Result<DataType, CompileError> {
-    // 1. Check if the struct variable is mutable
-    if !symbols.is_mutable(index) {
-        return Err(CompileError::typecheck(
-            "Cannot assign to field of immutable struct. Use 'let var' to declare mutable structs.",
-            span,
-        ));
-    }
-
-    // 2. Get the struct type
-    let struct_type = typecheck(expr, symbols, scope)?;
-
-    // 3. Resolve TypeRef to get actual struct definition
-    let resolved_type = if matches!(&struct_type, DataType::TypeRef(_)) {
-        resolve_type(&struct_type, symbols, scope)?
-    } else {
-        struct_type.clone()
-    };
-
-    // 4. Verify it's a struct and get field type
-    let field_type = match resolved_type {
-        DataType::Struct(def) => def
+        let missing: Vec<String> = def
             .fields
             .iter()
-            .find(|p| p.name == *field_name)
-            .map(|p| p.data_type.clone())
-            .ok_or_else(|| {
-                CompileError::typecheck(&format!("Struct has no field '{}'", field_name), span)
-            })?,
-        _ => {
-            return Err(CompileError::typecheck(
+            .filter(|p| !seen.contains(&p.name.as_str()))
+            .map(|p| format!("'{}'", p.name))
+            .collect();
+        match missing.len() {
+            0 => Ok(()),
+            1 => Err(CompileError::structure(
+                &format!("missing field {} for struct '{type_name}'", missing[0]),
+                span,
+            )),
+            _ => Err(CompileError::structure(
                 &format!(
-                    "Cannot assign to field '{}' on non-struct type {:?}",
-                    field_name, struct_type
+                    "missing fields {} for struct '{type_name}'",
+                    missing.join(", ")
                 ),
                 span,
-            ))
+            )),
         }
-    };
-
-    // 5. Type check the value
-    let value_type = typecheck(value, symbols, scope)?;
-
-    // 6. Resolve and check compatibility
-    let resolved_field_type = if matches!(&field_type, DataType::TypeRef(_)) {
-        resolve_type(&field_type, symbols, scope)?
-    } else {
-        field_type.clone()
-    };
-    let resolved_value_type = if matches!(&value_type, DataType::TypeRef(_)) {
-        resolve_type(&value_type, symbols, scope)?
-    } else {
-        value_type.clone()
-    };
-
-    if !types_compatible(&resolved_field_type, &resolved_value_type) {
-        return Err(CompileError::typecheck(
-            &format!(
-                "Cannot assign {:?} to field '{}' of type {:?}",
-                value_type, field_name, field_type
-            ),
-            value.span(),
-        ));
     }
 
-    // Field assignment returns Unit
-    Ok(DataType::Unsolved)
-}
+    /// `Point(x: 1, y: 2)` as an already-rewritten `StructLiteral` node (the
+    /// resolving pass rewrites the `Call` and checks it in `call`; this is
+    /// the read-only re-derivation).
+    pub(crate) fn struct_literal(
+        &mut self,
+        type_name: &str,
+        fields: &mut [(String, Expr)],
+        span: Span,
+        scope: usize,
+    ) -> Result<DataType, CompileError> {
+        let mut args: Vec<KeywordArg> = fields
+            .iter()
+            .map(|(name, value)| KeywordArg {
+                name: name.clone(),
+                span: value.span(),
+                value: value.clone(),
+            })
+            .collect();
+        self.struct_fields(type_name, &mut args, span, scope)?;
+        Ok(DataType::TypeRef(type_name.to_string()))
+    }
 
-/// `type Name = …` — the definition was recorded during symbol processing, so
-/// there is nothing left to check and no value produced.
-pub(crate) fn define_type() -> Result<DataType, CompileError> {
-    Ok(DataType::Unsolved)
+    /// `s.field` — yields the field's declared type.
+    pub(crate) fn field_access(
+        &mut self,
+        expr: &mut Expr,
+        field_name: &str,
+        span: Span,
+        scope: usize,
+    ) -> Result<DataType, CompileError> {
+        let expr_type = self.check(expr, scope)?;
+        match self.resolve(&expr_type, scope, expr.span())? {
+            DataType::Struct(def) => def
+                .fields
+                .iter()
+                .find(|p| p.name == field_name)
+                .map(|p| p.data_type.clone())
+                .ok_or_else(|| {
+                    CompileError::name(
+                        &format!("struct '{}' has no field '{field_name}'", def.name),
+                        span,
+                    )
+                }),
+            _ => Err(CompileError::typecheck(
+                &format!("Cannot access field '{field_name}' on a value of type {expr_type}"),
+                span,
+            )),
+        }
+    }
+
+    /// `s.field := v` — `s` must be a mutable variable holding a struct, and
+    /// `v` must be compatible with the field's declared type. Has no value.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn field_assign(
+        &mut self,
+        expr: &mut Expr,
+        field_name: &str,
+        value: &mut Expr,
+        index: &mut (usize, usize),
+        span: Span,
+        scope: usize,
+    ) -> Result<DataType, CompileError> {
+        let struct_type = self.check(expr, scope)?;
+        let Expr::Variable {
+            index: var_index, ..
+        } = &*expr
+        else {
+            return Err(CompileError::typecheck(
+                "Field assignment target must be a variable",
+                span,
+            ));
+        };
+        *index = *var_index;
+        if !self.symbols().is_mutable(index) {
+            return Err(CompileError::typecheck(
+                "Cannot assign to field of immutable struct. \
+                 Use 'let var' to declare mutable structs.",
+                span,
+            ));
+        }
+
+        let field_type = match self.resolve(&struct_type, scope, expr.span())? {
+            DataType::Struct(def) => def
+                .fields
+                .iter()
+                .find(|p| p.name == field_name)
+                .map(|p| p.data_type.clone())
+                .ok_or_else(|| {
+                    CompileError::name(
+                        &format!("struct '{}' has no field '{field_name}'", def.name),
+                        span,
+                    )
+                })?,
+            _ => {
+                return Err(CompileError::typecheck(
+                    &format!(
+                        "Cannot assign to field '{field_name}' on a value of type {struct_type}"
+                    ),
+                    span,
+                ))
+            }
+        };
+
+        let value_type = self.check(value, scope)?;
+        if matches!(value_type, DataType::Unit) {
+            return Err(CompileError::typecheck(
+                &format!("cannot assign a value of type Unit to field '{field_name}'"),
+                value.span(),
+            ));
+        }
+        self.compatible(
+            &field_type,
+            &value_type,
+            scope,
+            value.span(),
+            &format!("cannot assign to field '{field_name}'"),
+        )?;
+        Ok(DataType::Unit)
+    }
 }

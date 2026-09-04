@@ -247,10 +247,9 @@ fn repl() -> u8 {
 
             // A statement that fails analysis must leave no trace of itself
             // behind, or the next attempt to define the same name fails too.
-            // TODO(rollback): enable once SymbolTable::checkpoint/rollback lands.
-            // let checkpoint = symbols.checkpoint();
+            let checkpoint = symbols.checkpoint();
             if let Err(errors) = ast.prepare(&mut symbols) {
-                // symbols.rollback(checkpoint);
+                symbols.rollback(checkpoint);
                 for e in &errors {
                     eprintln!("{}", e.display_with_source(&buffer));
                 }
