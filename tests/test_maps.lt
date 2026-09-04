@@ -1,15 +1,23 @@
-{
-// Test basic map literals
+// Map literals: Int, Str and Bool keys; expressions and variables as
+// values; lists and maps as values; an annotated empty map; and how maps
+// print (sorted by key).
+
 let int_map = #{1: 'one', 2: 'two', 3: 'three'};
 let string_map = #{'hello': 1, 'world': 2};
 let bool_map = #{true: 'yes', false: 'no'};
-
-// Test map with expressions as values
 let expr_map = #{1: 10 + 5, 2: 20 * 2, 3: 100 / 4};
+let x = 7;
+let from_vars = #{'x': x, 'double': x * 2};
+let nested_map = #{1: [1, 2, 3], 2: [4, 5, 6]};
+let map_of_maps = #{'a': #{1: 'one'}, 'b': #{2: 'two'}};
+let empty: Map of Str to Int = #{};
 
-// Output the maps to see them
-output(int_map);
-output(string_map);
-output(bool_map);
-output(expr_map)
-}
+output(int_map);         // {1:'one',2:'two',3:'three'}
+output(string_map);      // {'hello':1,'world':2}
+output(bool_map);        // {false:'no',true:'yes'}
+output(expr_map);        // {1:15,2:40,3:25}
+output(from_vars);       // {'double':14,'x':7}
+output(nested_map);      // {1:[1,2,3],2:[4,5,6]}
+output(map_of_maps);     // {'a':{1:'one'},'b':{2:'two'}}
+output(empty);           // {}
+output(len(map_of_maps), len(empty))   // 2 0

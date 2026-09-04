@@ -1,0 +1,36 @@
+// Struct values have reference semantics: `let b = a` makes `b` and `a`
+// the same struct, so a field assignment through either binding is
+// visible through both. `let var` governs whether fields may be assigned
+// through a binding, not whether the value is shared. A `cpy` parameter
+// still shares the caller's struct.
+
+type Point = struct (x: Int, y: Int);
+
+let var a = Point(x: 1, y: 2);
+let var b = a;
+a.x := 5;
+output(b.x);                 // 5
+b.y := 7;
+output(a.y);                 // 7
+output(a = b);               // true
+output(a);                   // Point { x: 5, y: 7 }
+
+// An immutable binding to the same struct still sees changes made
+// through a mutable one.
+let c = a;
+a.x := 100;
+output(c.x);                 // 100
+
+// Rebinding a mutable variable to another struct aliases that one instead.
+let var d = Point(x: 1, y: 1);
+output(d = Point(x: 1, y: 1));   // true
+d := a;
+d.y := -1;
+output(a.y);                 // -1
+output(b);                   // Point { x: 100, y: -1 }
+
+// cpy makes the parameter binding mutable but does not copy the struct.
+function bump(cpy p: Point): Int { p.x := p.x + 1; p.x };
+output(bump(p: a));          // 101
+output(a.x);                 // 101
+output(c.x)                  // 101

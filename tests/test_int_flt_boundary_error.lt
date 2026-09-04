@@ -1,0 +1,4 @@
+// Int and Flt mix inside arithmetic and comparisons only; an Int passed
+// where a Flt parameter is declared is a type error (exit 2).
+function half(x: Flt): Flt { x / 2.0 };
+output(half(x: 3))

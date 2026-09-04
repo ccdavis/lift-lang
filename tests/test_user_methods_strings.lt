@@ -1,34 +1,81 @@
-// Test: User-defined string methods
-// Expected: String transformations work correctly
+// User-defined methods on Str type aliases, and how they mix with the
+// built-in Str methods.
+// Covers: several Str aliases with distinct methods; built-in methods
+// called on `self` inside a method (trim, lower, upper, contains,
+// substring, is_empty); a local `let` and `not` inside a method; chaining
+// custom into custom and custom into built-in; the reverse direction,
+// which needs a typed `let` because built-ins return Str rather than the
+// alias; built-in methods and `len` used directly on alias values.
 
 type Message = Str;
+type PersonName = Str;
+type Username = Str;
+type Password = Str;
+type Email = Str;
 
-function Message.exclaim(): Message {
-    self + '!'
+function Message.exclaim(): Message { self + '!' };
+function Message.question(): Message { self + '?' };
+function Message.whisper(): Str { '(' + self.lower() + ')' };
+
+function PersonName.formal(): Str { 'Mr./Ms. ' + self };
+function PersonName.casual(): Str { 'Hey ' + self + '!' };
+function PersonName.shout(): Str { self.upper() + '!!!' };
+function PersonName.initial(): Str { self.substring(start: 0, end: 1) };
+
+function Username.sanitize(): Username { self.trim().lower() };
+function Username.has_content(): Bool {
+    let trimmed = self.trim();
+    not trimmed.is_empty()
 };
 
-function Message.question(): Message {
-    self + '?'
-};
+function Password.is_strong(): Bool { self.contains(substring: '@') };
+function Password.obfuscate(): Str { '****' };
 
-function Message.shout(): Str {
-    self.upper()
-};
+function Email.is_valid(): Bool { self.contains(substring: '@') };
+function Email.normalize(): Email { self.trim().lower() };
 
-// Test message methods
-let msg1: Message = 'Hello';
-output('Exclaim:', msg1.exclaim());           // 'Hello!'
-output('Question:', msg1.question());          // 'Hello?'
-output('Shout:', msg1.shout());                // 'HELLO'
+output('--- Message ---');
+let msg: Message = 'Hello';
+output(msg.exclaim());                      // 'Hello!'
+output(msg.question());                     // 'Hello?'
+output(msg.whisper());                      // '(hello)'
+output(msg.exclaim().question());           // 'Hello!?'  custom -> custom
+output(msg.exclaim().upper());              // 'HELLO!'   custom -> built-in
+// A built-in returns Str, not Message, so the result must be typed as
+// Message before Message's methods are available on it (aliases are
+// nominal for method lookup).
+let upper_msg: Message = msg.upper();
+output(upper_msg.exclaim());                // 'HELLO!'   built-in -> custom
 
-// Test method chaining
-let msg2: Message = 'test';
-output('Chain exclaim+upper:', msg2.exclaim().upper());  // 'TEST!'
+output('--- PersonName ---');
+let name: PersonName = 'Alice';
+output(name.formal());                      // 'Mr./Ms. Alice'
+output(name.casual());                      // 'Hey Alice!'
+output(name.shout());                       // 'ALICE!!!'
+output(name.initial());                     // 'A'
 
-let msg3: Message = 'world';
-// shout() returns Str, not Message; type the result as Message before
-// calling Message's methods on it (aliases are nominal for method lookup).
-let shouted: Message = msg3.shout();
-output('Upper then exclaim:', shouted.exclaim());        // 'WORLD!'
+output('--- Username and Password ---');
+let user: Username = '  MixedCase  ';
+output(user.sanitize());                    // 'mixedcase'
+output(user.has_content());                 // true
+let blank: Username = '   ';
+output(blank.has_content());                // false
+let pass1: Password = 'secret@123';
+output(pass1.is_strong(), pass1.obfuscate());   // true '****'
+let pass2: Password = 'weakpass';
+output(pass2.is_strong());                  // false
 
-output('String method tests completed')
+output('--- Email ---');
+let email: Email = '  USER@EXAMPLE.COM  ';
+output(email.is_valid());                   // true
+output(email.normalize());                  // 'user@example.com'
+// Built-in Str methods and len work directly on alias values.
+let plain: Email = 'user@example.com';
+output(plain.upper());                      // 'USER@EXAMPLE.COM'
+output(plain.contains(substring: '@'));     // true
+output(plain.starts_with(prefix: 'user'));  // true
+output(len(plain));                         // 16
+// A method result can drive an if.
+let verdict = if email.is_valid() { 'ok' } else { 'bad' };
+output(verdict);                            // 'ok'
+output('done')

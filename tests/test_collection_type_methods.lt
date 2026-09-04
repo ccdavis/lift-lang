@@ -93,7 +93,9 @@ output('');
 output('--- Test 5: Built-in Methods on Type Aliases ---');
 
 output('First name:', names.first());
+output('Last name:', names.last());
 output('Reversed:', names.reverse());
+output('Direct len:', len(errors1));
 
 // Note: Direct chaining like names.slice().format_list() doesn't work
 // because slice() returns the base type (List of Str), not the alias type (Names)

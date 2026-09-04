@@ -1,0 +1,44 @@
+// `=` and `<>` are structural for every type: numbers, strings, booleans,
+// ranges, lists (including nested lists), maps and structs.
+
+// Numbers and booleans; Int and Flt may be compared with each other.
+output(1 = 1, 1 <> 2);               // true true
+output(1.5 = 1.5, 1 = 1.0, 2 <> 2.5); // true true true
+output(true = true, true <> false);  // true true
+
+// Strings compare by content, not identity.
+let s1 = 'ab' + 'c';
+output(s1 = 'abc', s1 <> 'abd');     // true true
+
+// Ranges
+output(1..5 = 1..5, 1..5 <> 1..6);   // true true
+let r: Range = 1..10;
+output(r = 1..10);                   // true
+
+// Lists
+output([1, 2, 3] = [1, 2, 3]);       // true
+output([1, 2, 3] = [3, 2, 1]);       // false
+output([1, 2] <> [1, 2, 3]);         // true
+output(['a', 'b'] = ['a', 'b']);     // true
+output([[1], [2]] = [[1], [2]]);     // true
+let xs = [1, 2];
+let ys = [1, 2];
+output(xs = ys, xs <> ys);           // true false
+let e1: List of Int = [];
+let e2: List of Int = [];
+output(e1 = e2);                     // true
+
+// Maps: key order in the literal does not matter.
+output(#{'a': 1, 'b': 2} = #{'b': 2, 'a': 1});   // true
+output(#{'a': 1} = #{'a': 2});                   // false
+output(#{1: 'x'} <> #{1: 'x'});                  // false
+output(#{1: [1, 2]} = #{1: [1, 2]});             // true
+
+// Structs compare field by field, recursively.
+type Point = struct (x: Int, y: Int);
+type Segment = struct (start: Point, finish: Point);
+output(Point(x: 1, y: 2) = Point(x: 1, y: 2));   // true
+output(Point(x: 1, y: 2) <> Point(x: 2, y: 1));  // true
+let seg1 = Segment(start: Point(x: 0, y: 0), finish: Point(x: 1, y: 1));
+let seg2 = Segment(start: Point(x: 0, y: 0), finish: Point(x: 1, y: 1));
+output(seg1 = seg2)                              // true

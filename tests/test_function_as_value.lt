@@ -1,0 +1,18 @@
+// A named function used as a value: passed to a higher-order function,
+// bound with let, chosen by an if, and bound with an explicit Fn type.
+
+function double(n: Int): Int { n * 2 };
+function inc(n: Int): Int { n + 1 };
+function apply(f: Fn(Int): Int, x: Int): Int { f(v: x) };
+
+output(apply(f: double, x: 4));     // 8
+output(apply(f: inc, x: 4));        // 5
+
+let d = double;
+output(d(n: 21));                   // 42
+
+let picked = if true { double } else { inc };
+output(picked(n: 3));               // 6
+
+let g: Fn(Int): Int = inc;
+output(g(n: 0))                     // 1

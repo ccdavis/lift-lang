@@ -1,0 +1,24 @@
+// String literals accept the escapes \' \\ \n and \t. The escape is a
+// single character in the stored string, and `output` prints the
+// character itself, not the escape.
+
+let quote = 'it\'s';
+output(quote);              // 'it's'
+output(len(quote));         // 4
+
+let slash = 'back\\slash';
+output(slash);              // 'back\slash'
+output(len(slash));         // 10
+
+let lines = 'line1\nline2';
+output(lines);              // two lines
+output(len(lines));         // 11
+output(lines.split(delimiter: '\n'));   // ['line1','line2']
+
+let tabbed = 'tab\there';
+output(tabbed);             // 'tab<TAB>here'
+output(len(tabbed));        // 8
+
+// A \n escape and a real newline in the source are the same character.
+output('a\nb' = 'a
+b')                         // true

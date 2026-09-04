@@ -1,0 +1,14 @@
+// Whitespace between a callee and its argument list, or inside brackets,
+// is not significant: `output (x)` is the same call as `output(x)`.
+
+let x = 42;
+output (x);                     // 42
+output ( x , 'and' , x );       // 42 'and' 42
+let s = 'abc';
+output(len (s));                // 3
+let xs = [1, 2, 3];
+output(xs [1]);                 // 2
+output(xs.first ());            // 1
+output(xs . last());            // 3
+function inc(n: Int): Int { n + 1 };
+output(inc (n: 1))              // 2

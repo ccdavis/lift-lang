@@ -1,0 +1,15 @@
+// Int arithmetic wraps on overflow (two's complement); it never raises an
+// error or saturates.
+
+let top = 9223372036854775807;
+output(top);                 // 9223372036854775807
+output(top + 1);             // -9223372036854775808
+output(top * 2);             // -2
+output(top + top);           // -2
+
+let bottom = 0 - top - 1;
+output(bottom);              // -9223372036854775808
+output(bottom - 1);          // 9223372036854775807
+output(0 - bottom);          // -9223372036854775808 (negating the minimum wraps to itself)
+output(-top - 1);            // -9223372036854775808
+output(-top)                 // -9223372036854775807

@@ -1,0 +1,5 @@
+// substring requires 0 <= start <= end <= len; start > end is a runtime
+// error (exit 1).
+output('before');
+output('hello'.substring(start: 3, end: 2));
+output('never printed')
