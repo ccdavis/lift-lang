@@ -1,56 +1,74 @@
-use crate::semantic::*;
-use crate::symboltable::SymbolTable;
-use crate::syntax::DataType;
-use crate::syntax::Expr;
-use crate::syntax::Function;
-use crate::syntax::KeywordArg;
-use crate::syntax::LiteralData;
-use crate::syntax::Operator;
-use crate::syntax::Span;
-use std::collections::HashMap;
-use std::error;
-use std::error::Error;
+//! The tree-walking interpreter.
+//!
+//! It runs a tree that [`Expr::prepare`] has analysed: every name is bound
+//! to a symbol index `(scope, slot)` and every type is known, so evaluation
+//! never has to look anything up by name. Values are [`Value`]s; the
+//! variables of each scope live in a [`Frame`] created when the scope is
+//! entered (a block) or the function is called (its parameters and locals),
+//! chained to the frame of the lexically enclosing scope. See `value.rs` for
+//! how that gives lexical scoping, recursion and closures.
+//!
+//! The semantics implemented here are the ones pinned in `docs/SEMANTICS.md`.
+//! A failure is a [`RuntimeError`] carrying the span of the expression that
+//! failed; the interpreter prints nothing itself, the CLI reports it once.
 
-// TODO this should eventually  store line numbers, columns in source and function names
-#[derive(Debug, Clone)]
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+
+use crate::semantic::{analyze, offset_to_line_col, CompileError};
+use crate::symboltable::SymbolTable;
+use crate::syntax::{
+    DataType, Expr, Function, KeyData, KeywordArg, LiteralData, Operator, Param, Span,
+};
+use crate::value::{self, Closure, Frame, StructValue, Value};
+
+/// The deepest chain of Lift calls the interpreter allows. Past it a call
+/// reports a runtime error instead of overflowing the Rust stack.
+///
+/// The CLI runs the interpreter on a 64 MB thread. The stack a Lift call
+/// costs depends on how deeply the call sits in expressions and blocks, and
+/// on the build: a debug build (whose frames are several times larger than
+/// a release build's) was measured on that thread to overflow at a depth of
+/// about 11,400 for a plain recursive function (`f(n)` calling `f(n - 1)`
+/// inside an `if`, ~5.9 KB per call) and about 4,700 for a call nested in
+/// a `let`, an inner block and an `if` (~14 KB per call). This limit keeps
+/// even the nested shape under half the stack in a debug build.
+pub const CALL_DEPTH_LIMIT: usize = 2_000;
+
+/// A failure while running a program: the message and the source span of
+/// the expression that failed.
+#[derive(Clone, Debug, PartialEq)]
 pub struct RuntimeError {
-    stack: Option<Vec<String>>, // should be able to unwind the stack
-    location: Option<(usize, usize)>,
-    pub msg: String,
+    pub message: String,
+    pub span: Span,
 }
 
+impl RuntimeError {
+    pub fn new(message: impl Into<String>, span: Span) -> Self {
+        Self {
+            message: message.into(),
+            span,
+        }
+    }
+
+    /// Render for humans as `Runtime error: line L, col C: message`,
+    /// resolving the span against the source the program came from; the
+    /// counterpart of [`CompileError::display_with_source`].
+    pub fn display_with_source(&self, src: &str) -> String {
+        let (line, col) = offset_to_line_col(src, self.span.start());
+        format!("Runtime error: line {line}, col {col}: {}", self.message)
+    }
+}
+
+/// The message alone; use [`RuntimeError::display_with_source`] to include
+/// the position.
 impl std::fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let stack_trace = if let Some(ref trace) = self.stack {
-            trace.join("\n")
-        } else {
-            "\n".to_string()
-        };
-
-        if let Some((line, column)) = self.location {
-            write!(f, "{}{}, {}: {}", &stack_trace, line, column, self.msg)
-        } else {
-            write!(f, "{}{}", &stack_trace, self.msg)
-        }
-    }
-}
-impl RuntimeError {
-    pub fn new(msg: &str, location: Option<(usize, usize)>, stack: Option<Vec<String>>) -> Self {
-        Self {
-            msg: msg.to_string(),
-            location,
-            stack,
-        }
+        f.write_str(&self.message)
     }
 }
 
-impl Error for RuntimeError {
-    fn description(&self) -> &str {
-        &self.msg
-    }
-}
-
-pub type InterpreterResult = Result<Expr, Box<dyn error::Error>>;
+impl std::error::Error for RuntimeError {}
 
 impl Expr {
     /// Semantic analysis: resolve every name to its symbol-table index and
@@ -60,1180 +78,671 @@ impl Expr {
         analyze(self, symbols)
     }
 
-    // Receives a "prepared" parse tree and symbol table.
-    pub fn interpret(&self, symbols: &mut SymbolTable, current_scope: usize) -> InterpreterResult {
-        match self {
-            Expr::Output { data, .. } => interpret_output(symbols, data, current_scope),
-            Expr::Literal { .. } => Ok(self.clone()),
-            Expr::RuntimeData(_) => Ok(self.clone()),
-            Expr::Program {
-                ref body,
-                ref environment,
-                ..
-            } => interpret_program(symbols, body, *environment),
+    /// Run a prepared tree in a fresh [`Interpreter`] and return the value
+    /// of its last expression (`Unit` for a statement).
+    pub fn interpret(&self, symbols: &SymbolTable) -> Result<Value, RuntimeError> {
+        Interpreter::new().run(self, symbols)
+    }
+}
+
+/// The state that outlives one program run: the frame of the program scope.
+/// A REPL keeps one interpreter for the whole session, so the variables and
+/// functions of earlier statements stay defined.
+#[derive(Debug)]
+pub struct Interpreter {
+    globals: Rc<Frame>,
+}
+
+impl Default for Interpreter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Interpreter {
+    pub fn new() -> Self {
+        Self {
+            globals: Frame::new(0, 0, None),
+        }
+    }
+
+    /// Evaluate a prepared tree against `symbols` (the table it was prepared
+    /// with) in the program scope.
+    pub fn run(&mut self, expr: &Expr, symbols: &SymbolTable) -> Result<Value, RuntimeError> {
+        self.globals.reserve(symbols.slot_count(0));
+        let mut run = Run {
+            symbols,
+            depth: 0,
+            functions: HashMap::new(),
+        };
+        run.eval(expr, &self.globals).map_err(|e| *e)
+    }
+}
+
+/// Inside the evaluator errors are boxed, so that the `Result` every
+/// evaluation step returns is the size of a `Value`. The stack the
+/// evaluator uses per Lift call is what limits recursion depth (see
+/// [`CALL_DEPTH_LIMIT`]), and the debug build keeps a separate temporary
+/// for each of the dispatcher's arms.
+type EvalResult = Result<Value, Box<RuntimeError>>;
+
+fn err(message: impl Into<String>, span: Span) -> Box<RuntimeError> {
+    Box::new(RuntimeError::new(message, span))
+}
+
+/// The evaluator for one run: the symbol table, the call depth, and the
+/// functions materialised so far.
+struct Run<'a> {
+    symbols: &'a SymbolTable,
+    /// Lift calls currently in progress.
+    depth: usize,
+    /// The function of each `Lambda` node evaluated in this run, keyed by the
+    /// node's address (the tree is borrowed for the whole run, so addresses
+    /// are stable). Evaluating the same lambda twice — a definition inside a
+    /// recursive function, a lambda in a loop — then shares one copy of its
+    /// body instead of cloning it each time.
+    functions: HashMap<*const Function, Rc<Function>>,
+}
+
+impl Run<'_> {
+    /// Evaluate `expr` in `frame`.
+    ///
+    /// This is a dispatcher: every arm with more than a local or two is a
+    /// separate function, so that this frame — which sits on the Rust stack
+    /// once per level of Lift expression nesting — stays small. In a debug
+    /// build every arm's temporaries would otherwise add up in one frame,
+    /// and the stack per Lift call decides how deep recursion can go (see
+    /// [`CALL_DEPTH_LIMIT`]).
+    fn eval(&mut self, expr: &Expr, frame: &Rc<Frame>) -> EvalResult {
+        match expr {
+            Expr::Literal { value, .. } => Ok(Value::from(value)),
+            Expr::Unit | Expr::DefineType { .. } => Ok(Value::Unit),
+            Expr::Variable { name, index, span } => load(frame, name, *index, *span),
+
+            Expr::Program { body, .. } => self.eval_body(body, frame),
             Expr::Block {
-                ref body,
-                ref environment,
-                ..
-            } => interpret_block(symbols, body, *environment),
+                body, environment, ..
+            } => self.eval_body(body, &self.new_frame(*environment, frame)),
+
             Expr::Let {
-                ref var_name,
-                ref value,
-                ref index,
-                ref data_type,
-                mutable: _,
+                var_name,
+                index,
+                value,
+                span,
                 ..
-            } => interpret_let(symbols, var_name, data_type, value, index),
-            Expr::BinaryExpr {
-                ref left,
-                op,
-                ref right,
-                ..
-            } => interpret_binary(symbols, left, op, right, current_scope),
-            Expr::Variable {
-                ref name,
-                ref index,
-                ..
-            } => interpret_var(symbols, name, index),
-            Expr::If {
-                ref cond,
-                ref then,
-                ref final_else,
-                ..
-            } => interpret_if(symbols, cond, then, final_else, current_scope),
-            Expr::While {
-                ref cond, ref body, ..
-            } => interpret_while(symbols, current_scope, cond, body),
-            Expr::Call {
-                ref fn_name,
-                ref index,
-                ref args,
-                ..
-            } => {
-                // Generic call handling - works for both regular functions and UFCS method calls
-                interpret_call(symbols, current_scope, fn_name, *index, args)
-            }
-            Expr::MethodCall {
-                ref receiver,
-                ref method_name,
-                ref fn_index,
-                ref args,
-                ..
-            } => {
-                // Evaluate the receiver
-                let receiver_value = receiver.interpret(symbols, current_scope)?;
-
-                // Look up the method from the symbol table and extract builtin info
-                let builtin_method = if let Some(fn_expr) = symbols.get_symbol_value(fn_index) {
-                    match fn_expr {
-                        Expr::DefineFunction { value, .. } => match value.as_ref() {
-                            Expr::Lambda { value: func, .. } => func.builtin.clone(),
-                            _ => None,
-                        },
-                        _ => None,
-                    }
-                } else {
-                    return Err(Box::new(RuntimeError::new(
-                        &format!("Method '{}' not found in symbol table", method_name),
-                        None,
-                        None,
-                    )));
-                };
-
-                // Now handle the method call based on whether it's built-in or user-defined
-                if let Some(builtin) = builtin_method {
-                    // Evaluate all arguments
-                    let mut evaluated_args = Vec::new();
-                    for arg in args {
-                        evaluated_args.push(arg.value.interpret(symbols, current_scope)?);
-                    }
-
-                    // Execute the built-in method
-                    builtin
-                        .execute(receiver_value, evaluated_args)
-                        .map_err(|e| {
-                            Box::new(RuntimeError::new(&e.to_string(), None, None))
-                                as Box<dyn std::error::Error>
-                        })
-                } else {
-                    // User-defined method - construct args with self
-                    let mut all_args = vec![KeywordArg {
-                        name: "self".to_string(),
-                        value: receiver_value,
-                        span: Span::NONE,
-                    }];
-                    all_args.extend_from_slice(args);
-
-                    interpret_call(symbols, current_scope, method_name, *fn_index, &all_args)
-                }
-            }
-            // A Lambda used as a value (passed as an arg, bound in a let, etc.)
-            // is a first-class function value — it must NOT execute its body
-            // here. Execution happens via interpret_call, which binds args into
-            // the lambda's environment first. (Direct named-function calls go
-            // through Expr::Call → interpret_call as well.)
-            Expr::Lambda { .. } => Ok(self.clone()),
-            Expr::DefineFunction { .. } => Ok(Expr::Unit), // The function got assigned in an earlier compiler pass
-            Expr::DefineType { .. } => Ok(Expr::Unit), // The type definition was registered in an earlier compiler pass
-            Expr::Unit => Ok(Expr::Unit),
-            Expr::ListLiteral {
-                ref data_type,
-                ref data,
-                ..
-            } => {
-                // Evaluate each element in the list and convert to runtime representation
-                let mut evaluated_elements = Vec::new();
-                for element in data {
-                    evaluated_elements.push(element.interpret(symbols, current_scope)?);
-                }
-                Ok(Expr::RuntimeList {
-                    data_type: data_type.clone(),
-                    data: evaluated_elements,
-                })
-            }
-            Expr::MapLiteral {
-                ref key_type,
-                ref value_type,
-                ref data,
-                ..
-            } => {
-                // Evaluate each value in the map and convert to runtime representation
-                let mut evaluated_map = HashMap::new();
-                for (key, value) in data {
-                    let evaluated_value = value.interpret(symbols, current_scope)?;
-                    evaluated_map.insert(key.clone(), evaluated_value);
-                }
-                Ok(Expr::RuntimeMap {
-                    key_type: key_type.clone(),
-                    value_type: value_type.clone(),
-                    data: evaluated_map,
-                })
-            }
-            Expr::StructLiteral {
-                ref type_name,
-                ref fields,
-                ..
-            } => {
-                // Evaluate each field value and convert to runtime representation
-                let mut evaluated_fields = HashMap::new();
-                for (field_name, field_value) in fields {
-                    let evaluated_value = field_value.interpret(symbols, current_scope)?;
-                    evaluated_fields.insert(field_name.clone(), evaluated_value);
-                }
-                Ok(Expr::RuntimeStruct {
-                    type_name: type_name.clone(),
-                    fields: evaluated_fields,
-                })
-            }
-            Expr::RuntimeList { .. } => Ok(self.clone()), // Already in runtime form
-            Expr::RuntimeMap { .. } => Ok(self.clone()),  // Already in runtime form
-            Expr::RuntimeStruct { .. } => Ok(self.clone()), // Already in runtime form
-            Expr::FieldAccess {
-                expr, field_name, ..
-            } => {
-                // 1. Evaluate the expression to get the struct
-                let struct_value = expr.interpret(symbols, current_scope)?;
-
-                // 2. Extract the field from the runtime struct
-                match struct_value {
-                    Expr::RuntimeStruct { fields, .. } => {
-                        fields.get(field_name).cloned().ok_or_else(|| {
-                            Box::new(RuntimeError::new(
-                                &format!("Field '{}' not found in struct", field_name),
-                                None,
-                                None,
-                            )) as Box<dyn Error>
-                        })
-                    }
-                    _ => Err(Box::new(RuntimeError::new(
-                        &format!("Cannot access field '{}' on non-struct value", field_name),
-                        None,
-                        None,
-                    ))),
-                }
-            }
-            Expr::Range { .. } => Ok(self.clone()), // Range is a value type
-            Expr::Index { expr, index, .. } => {
-                let evaluated_expr = expr.interpret(symbols, current_scope)?;
-                let evaluated_index = index.interpret(symbols, current_scope)?;
-
-                // Perform indexing based on expression type
-                match &evaluated_expr {
-                    Expr::RuntimeList { data, .. } => {
-                        // For lists, index must be an integer
-                        let index_value = match &evaluated_index {
-                            Expr::Literal {
-                                value: LiteralData::Int(i),
-                                ..
-                            }
-                            | Expr::RuntimeData(LiteralData::Int(i)) => *i,
-                            _ => {
-                                return Err(Box::new(RuntimeError::new(
-                                    "List index must be an integer",
-                                    None,
-                                    None,
-                                )))
-                            }
-                        };
-
-                        if index_value < 0 || index_value as usize >= data.len() {
-                            return Err(Box::new(RuntimeError::new(
-                                &format!(
-                                    "Index {} out of bounds for list of length {}",
-                                    index_value,
-                                    data.len()
-                                ),
-                                None,
-                                None,
-                            )));
-                        }
-                        Ok(data[index_value as usize].clone())
-                    }
-                    Expr::RuntimeMap { data, .. } => {
-                        // For maps, convert the index to a KeyData
-                        let key = match &evaluated_index {
-                            Expr::Literal { value: lit, .. } | Expr::RuntimeData(lit) => {
-                                match lit {
-                                    LiteralData::Int(i) => crate::syntax::KeyData::Int(*i),
-                                    LiteralData::Str(s) => crate::syntax::KeyData::Str(s.clone()),
-                                    LiteralData::Bool(b) => crate::syntax::KeyData::Bool(*b),
-                                    LiteralData::Flt(_) => {
-                                        return Err(Box::new(RuntimeError::new(
-                                            "Map keys cannot be of type Float",
-                                            None,
-                                            None,
-                                        )))
-                                    }
-                                }
-                            }
-                            _ => {
-                                return Err(Box::new(RuntimeError::new(
-                                    "Map key must be a literal value",
-                                    None,
-                                    None,
-                                )))
-                            }
-                        };
-
-                        // Look up the key in the map
-                        match data.get(&key) {
-                            Some(value) => Ok(value.clone()),
-                            None => Err(Box::new(RuntimeError::new(
-                                &format!("Key {} not found in map", key),
-                                None,
-                                None,
-                            ))),
-                        }
-                    }
-                    _ => Err(Box::new(RuntimeError::new(
-                        &format!("Cannot index into {:?}", evaluated_expr),
-                        None,
-                        None,
-                    ))),
-                }
-            }
-            Expr::UnaryExpr { op, expr, .. } => match op {
-                Operator::Not => {
-                    let evaluated = expr.interpret(symbols, current_scope)?;
-                    match evaluated {
-                        Expr::Literal {
-                            value: LiteralData::Bool(b),
-                            ..
-                        }
-                        | Expr::RuntimeData(LiteralData::Bool(b)) => {
-                            Ok(Expr::RuntimeData(LiteralData::Bool(!b)))
-                        }
-                        _ => Err(Box::new(RuntimeError::new(
-                            &format!(
-                                "'not' operator requires a boolean value, got {:?}",
-                                evaluated
-                            ),
-                            None,
-                            None,
-                        ))),
-                    }
-                }
-                _ => {
-                    return Err(Box::new(RuntimeError::new(
-                        &format!("UnaryExpr operator {:?} not implemented", op),
-                        None,
-                        None,
-                    )));
-                }
-            },
-            Expr::Len { expr, .. } => {
-                let evaluated = expr.interpret(symbols, current_scope)?;
-                match evaluated {
-                    Expr::RuntimeList { data, .. } => {
-                        Ok(Expr::literal(LiteralData::Int(data.len() as i64)))
-                    }
-                    Expr::RuntimeMap { data, .. } => {
-                        Ok(Expr::literal(LiteralData::Int(data.len() as i64)))
-                    }
-                    Expr::Literal {
-                        value: LiteralData::Str(s),
-                        ..
-                    }
-                    | Expr::RuntimeData(LiteralData::Str(s)) => {
-                        // Character count, not byte count (docs/SEMANTICS.md)
-                        let len = s.chars().count() as i64;
-                        Ok(Expr::literal(LiteralData::Int(len)))
-                    }
-                    _ => Err(Box::new(RuntimeError::new(
-                        &format!("len() requires a string, list, or map, got {:?}", evaluated),
-                        None,
-                        None,
-                    ))),
-                }
-            }
+            } => self.eval_store(var_name, *index, value, *span, frame),
             Expr::Assign {
-                name: _,
+                name,
                 value,
                 index,
+                span,
+            } => self.eval_store(name, *index, value, *span, frame),
+
+            Expr::BinaryExpr {
+                left,
+                op,
+                right,
+                span,
+            } => self.eval_binary(left, op, right, *span, frame),
+            Expr::UnaryExpr { op, expr, span } => self.eval_unary(op, expr, *span, frame),
+
+            Expr::If {
+                cond,
+                then,
+                final_else,
                 ..
             } => {
-                // Evaluate the value expression
-                let evaluated_value = value.interpret(symbols, current_scope)?;
-                // Update the runtime value in the symbol table
-                symbols.update_runtime_value(evaluated_value, index);
-                // Assignment expressions return Unit
-                Ok(Expr::Unit)
+                let branch = if self.eval_condition(cond, frame)? {
+                    then
+                } else {
+                    final_else
+                };
+                self.eval_branch(branch, frame)
             }
+            Expr::While { cond, body, .. } => self.eval_while(cond, body, frame),
+
+            Expr::Output { data, .. } => self.eval_output(data, frame),
+            Expr::Len { expr, span } => self.eval_len(expr, *span, frame),
+            Expr::Index { expr, index, span } => self.eval_index(expr, index, *span, frame),
+
+            Expr::ListLiteral { data, .. } => self.eval_list_literal(data, frame),
+            Expr::MapLiteral { data, .. } => self.eval_map_literal(data, frame),
+            Expr::Range { start, end, span } => range_literal(start, end, *span),
+
+            Expr::StructLiteral {
+                type_name, fields, ..
+            } => self.eval_struct_literal(type_name, fields, frame),
+            Expr::FieldAccess {
+                expr,
+                field_name,
+                span,
+            } => self.eval_field_access(expr, field_name, *span, frame),
             Expr::FieldAssign {
-                expr: _,
                 field_name,
                 value,
                 index,
+                span,
                 ..
+            } => self.eval_field_assign(field_name, value, *index, *span, frame),
+
+            Expr::Call {
+                fn_name,
+                index,
+                args,
+                span,
+            } => self.call(*index, fn_name, None, args, *span, frame),
+            Expr::MethodCall {
+                receiver,
+                method_name,
+                fn_index,
+                args,
+                span,
             } => {
-                // 1. Evaluate the value expression
-                let new_value = value.interpret(symbols, current_scope)?;
-
-                // 2. Get the current struct from the symbol table
-                let current_struct = symbols.get_runtime_value(index).ok_or_else(|| {
-                    Box::new(RuntimeError::new(
-                        "Struct variable not found in symbol table",
-                        None,
-                        None,
-                    )) as Box<dyn Error>
-                })?;
-
-                // 3. Clone the struct and update the field
-                match current_struct {
-                    Expr::RuntimeStruct {
-                        type_name,
-                        mut fields,
-                    } => {
-                        // Update the specific field
-                        fields.insert(field_name.clone(), new_value);
-
-                        // 4. Store the updated struct back to the symbol table
-                        let updated_struct = Expr::RuntimeStruct { type_name, fields };
-                        symbols.update_runtime_value(updated_struct, index);
-
-                        // Field assignment returns Unit
-                        Ok(Expr::Unit)
-                    }
-                    _ => Err(Box::new(RuntimeError::new(
-                        "Cannot assign to field of non-struct value",
-                        None,
-                        None,
-                    ))),
-                }
+                let receiver = self.eval(receiver, frame)?;
+                self.call(*fn_index, method_name, Some(receiver), args, *span, frame)
             }
-            _ => Err(Box::new(RuntimeError::new(
-                &format!("interpret() not implemented for '{self:?}'"),
-                None,
-                None,
-            ))),
+            Expr::DefineFunction {
+                fn_name,
+                index,
+                value,
+                span,
+            } => self.eval_define_function(fn_name, *index, value, *span, frame),
+            Expr::Lambda {
+                value, environment, ..
+            } => Ok(Value::Fn(self.closure(value, *environment, frame))),
+
+            // Runtime forms of the old `Expr`-valued interpreter; the parser
+            // and analyser never produce them.
+            Expr::RuntimeData(_)
+            | Expr::RuntimeList { .. }
+            | Expr::RuntimeMap { .. }
+            | Expr::RuntimeStruct { .. } => Err(runtime_node()),
         }
     }
-} // impl
 
-fn interpret_program(symbols: &mut SymbolTable, body: &Vec<Expr>, env: usize) -> InterpreterResult {
-    interpret_body_or_block(symbols, body, env)
-}
-
-fn interpret_output(
-    symbols: &mut SymbolTable,
-    data: &Vec<Expr>,
-    current_scope: usize,
-) -> InterpreterResult {
-    for e in data {
-        let r = e.interpret(symbols, current_scope)?;
-        print!("{r} ");
-    }
-    println!();
-    Ok(Expr::Unit)
-}
-
-fn interpret_block(symbols: &mut SymbolTable, body: &Vec<Expr>, env: usize) -> InterpreterResult {
-    interpret_body_or_block(symbols, body, env)
-}
-
-fn interpret_body_or_block(
-    symbols: &mut SymbolTable,
-    body: &Vec<Expr>,
-    env: usize,
-) -> InterpreterResult {
-    let mut tmp_expr_result: InterpreterResult = Ok(Expr::Unit);
-    for exp in body {
-        tmp_expr_result = exp.interpret(symbols, env);
-        if let Err(ref err) = tmp_expr_result {
-            eprintln!("Runtime error: {err}");
-            return tmp_expr_result;
+    /// Evaluate a function body or an `if` branch. The grammar makes both
+    /// blocks, so their scope is entered here directly rather than through
+    /// another `eval` dispatch: one fewer, and the widest, frame on the
+    /// stack for every level of recursion.
+    fn eval_branch(&mut self, expr: &Expr, frame: &Rc<Frame>) -> EvalResult {
+        match expr {
+            Expr::Block {
+                body, environment, ..
+            } => self.eval_body(body, &self.new_frame(*environment, frame)),
+            other => self.eval(other, frame),
         }
     }
-    tmp_expr_result
-}
 
-fn interpret_let(
-    symbols: &mut SymbolTable,
-    _var_name: &str,
-    _data_type: &DataType,
-    value: &Expr,
-    index: &(usize, usize),
-) -> InterpreterResult {
-    // The analysis phase has already placed the variable
-    // in the current scope; here we only need to
-    // evaluate the right-hand side.
-    let current_scope = index.0;
-    let result = value.interpret(symbols, current_scope)?;
-    symbols.update_runtime_value(result, index);
-    Ok(Expr::Unit)
-}
+    fn eval_while(&mut self, cond: &Expr, body: &Expr, frame: &Rc<Frame>) -> EvalResult {
+        while self.eval_condition(cond, frame)? {
+            self.eval(body, frame)?;
+        }
+        Ok(Value::Unit)
+    }
 
-fn interpret_call(
-    symbols: &mut SymbolTable,
-    current_scope: usize,
-    fn_name: &str,
-    index: (usize, usize),
-    args: &[KeywordArg],
-) -> InterpreterResult {
-    // Indirect call: the symbol was a Fn-typed binding (typically a parameter)
-    // and was bound at runtime to a Lambda value via positional argument
-    // passing. Prefer the runtime value when it's a Lambda; fall back to the
-    // compile-time value (DefineFunction / Lambda for ordinary calls).
-    let runtime_lm = symbols.get_runtime_value(&index);
-    let lm = if matches!(&runtime_lm, Some(Expr::Lambda { .. })) {
-        runtime_lm.unwrap()
-    } else {
-        match symbols.get_compiletime_value(&index) {
-            Some(expr) => expr,
-            None => {
-                return Err(Box::new(RuntimeError::new(
-                    &format!(
-                        "Can't find function definition for '{}' at index '{},{}'",
-                        fn_name, index.0, index.1
+    fn eval_len(&mut self, expr: &Expr, span: Span, frame: &Rc<Frame>) -> EvalResult {
+        let value = self.eval(expr, frame)?;
+        value::len(&value)
+            .map(Value::Int)
+            .map_err(|message| err(message, span))
+    }
+
+    fn eval_index(
+        &mut self,
+        expr: &Expr,
+        index: &Expr,
+        span: Span,
+        frame: &Rc<Frame>,
+    ) -> EvalResult {
+        let container = self.eval(expr, frame)?;
+        let key = self.eval(index, frame)?;
+        value::index(&container, &key).map_err(|message| err(message, span))
+    }
+
+    fn eval_list_literal(&mut self, data: &[Expr], frame: &Rc<Frame>) -> EvalResult {
+        let items = data
+            .iter()
+            .map(|item| self.eval(item, frame))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Value::list(items))
+    }
+
+    fn eval_map_literal(&mut self, data: &[(KeyData, Expr)], frame: &Rc<Frame>) -> EvalResult {
+        let mut entries = BTreeMap::new();
+        for (key, value) in data {
+            entries.insert(key.clone(), self.eval(value, frame)?);
+        }
+        Ok(Value::Map(Rc::new(entries)))
+    }
+
+    fn eval_field_access(
+        &mut self,
+        expr: &Expr,
+        field_name: &str,
+        span: Span,
+        frame: &Rc<Frame>,
+    ) -> EvalResult {
+        match self.eval(expr, frame)? {
+            Value::Struct(s) => s.get(field_name).ok_or_else(|| {
+                err(
+                    format!(
+                        "internal error: struct '{}' has no field '{field_name}'",
+                        s.type_name
                     ),
-                    None,
-                    None,
-                )));
-            }
+                    span,
+                )
+            }),
+            other => Err(err(
+                format!(
+                    "internal error: cannot access field '{field_name}' on a {}",
+                    other.kind()
+                ),
+                span,
+            )),
         }
-    };
+    }
 
-    // Indirect calls (Fn-typed variables) bind args positionally because Fn
-    // types don't carry parameter names. Detect this case by checking whether
-    // the runtime value was a Lambda — for direct calls the args' names match
-    // declared parameter names, but for indirect calls they may not.
-    let is_indirect = matches!(&lm, Expr::Lambda { .. })
-        && symbols
-            .get_compiletime_value(&index)
-            .as_ref()
-            .map(|e| !matches!(e, Expr::Lambda { .. } | Expr::DefineFunction { .. }))
-            .unwrap_or(true);
-
-    if is_indirect {
-        if let Expr::Lambda {
-            value: ref func,
+    /// `function f(...) { ... }`: store a closure over the current frame in
+    /// the function's slot. Recursive calls find it there through the chain.
+    fn eval_define_function(
+        &mut self,
+        fn_name: &str,
+        index: (usize, usize),
+        value: &Expr,
+        span: Span,
+        frame: &Rc<Frame>,
+    ) -> EvalResult {
+        let Expr::Lambda {
+            value: func,
             environment,
             ..
-        } = lm
-        {
-            if args.len() != func.params.len() {
-                return Err(Box::new(RuntimeError::new(
-                    &format!(
-                        "Function {fn_name} (indirect) expects {} args, got {}",
-                        func.params.len(),
-                        args.len()
-                    ),
-                    None,
-                    None,
-                )));
-            }
-            // Evaluate args in the calling scope, then bind positionally to
-            // the lambda's declared parameter slots.
-            let evaluated: Vec<Expr> = args
-                .iter()
-                .map(|a| a.value.interpret(symbols, current_scope))
-                .collect::<Result<_, _>>()?;
-            for (param, arg_value) in func.params.iter().zip(evaluated) {
-                if let Some(slot) = symbols.get_index_in_scope(&param.name, environment) {
-                    symbols.update_runtime_value(arg_value, &(environment, slot));
-                } else {
-                    return Err(Box::new(RuntimeError::new(
-                        &format!(
-                            "indirect call to {fn_name}: cannot bind parameter '{}'",
-                            param.name
-                        ),
-                        None,
-                        None,
-                    )));
-                }
-            }
-            return interpret_lambda(symbols, func, environment);
-        }
-    }
-
-    // If the call has any arguments we have to  evaluate them in the current scope before passing to the
-    // lambda  (by updating the lambda's  environment with their values.)
-    // If the call has no arguments, the expression bound to this "function" doesn't need to be a lambda;
-    // we just evaluate it in the function's captured scope (the index).
-    match lm {
-        Expr::DefineFunction { value, .. } => {
-            // Unwrap the Lambda from DefineFunction
-            match value.as_ref() {
-                Expr::Lambda {
-                    value: func,
-                    environment,
-                    ..
-                } => {
-                    // Check if this is a built-in method
-                    if let Some(ref builtin) = func.builtin {
-                        if args.len() != func.params.len() {
-                            return Err(Box::new(RuntimeError::new(
-                                &format!(
-                                    "Function {fn_name} called with wrong number of arguments"
-                                ),
-                                None,
-                                None,
-                            )));
-                        }
-
-                        // Evaluate all arguments
-                        let mut evaluated_args = Vec::new();
-                        let mut receiver = None;
-
-                        for (i, a) in args.iter().enumerate() {
-                            let arg_value = a.value.interpret(symbols, current_scope)?;
-
-                            // First argument should be "self" for methods
-                            if i == 0 && a.name == "self" {
-                                receiver = Some(arg_value);
-                            } else {
-                                evaluated_args.push(arg_value);
-                            }
-                        }
-
-                        if let Some(recv) = receiver {
-                            // Execute built-in method
-                            builtin.execute(recv, evaluated_args).map_err(|e| {
-                                Box::new(RuntimeError::new(&e.to_string(), None, None))
-                                    as Box<dyn std::error::Error>
-                            })
-                        } else {
-                            Err(Box::new(RuntimeError::new(
-                                &format!(
-                                    "Built-in method {fn_name} called without 'self' argument"
-                                ),
-                                None,
-                                None,
-                            )))
-                        }
-                    } else {
-                        // Regular user-defined function
-                        if args.len() != func.params.len() {
-                            return Err(Box::new(RuntimeError::new(
-                                &format!(
-                                    "Function {fn_name} called with wrong number of arguments"
-                                ),
-                                None,
-                                None,
-                            )));
-                        }
-
-                        for a in args {
-                            let arg_value = a.value.interpret(symbols, current_scope)?;
-
-                            if let Some(assign_to_index) =
-                                symbols.get_index_in_scope(&a.name, *environment)
-                            {
-                                symbols.update_runtime_value(
-                                    arg_value,
-                                    &(*environment, assign_to_index),
-                                );
-                            } else {
-                                return Err(Box::new(RuntimeError::new(
-                                    &format!(
-                                        "Argument '{}' does not match any function parameter",
-                                        a.name
-                                    ),
-                                    None,
-                                    None,
-                                )));
-                            }
-                        }
-
-                        interpret_lambda(symbols, func, *environment)
-                    }
-                }
-                _ => Err(Box::new(RuntimeError::new(
-                    &format!("Expected Lambda inside DefineFunction for {fn_name}"),
-                    None,
-                    None,
-                ))),
-            }
-        }
-        Expr::Lambda {
-            value, environment, ..
-        } => {
-            // Check if this is a built-in method
-            if let Some(ref builtin) = value.builtin {
-                if args.len() != value.params.len() {
-                    return Err(Box::new(RuntimeError::new(
-                        &format!("Function {fn_name} called with wrong number of arguments"),
-                        None,
-                        None,
-                    )));
-                }
-
-                // Evaluate all arguments
-                let mut evaluated_args = Vec::new();
-                let mut receiver = None;
-
-                for (i, a) in args.iter().enumerate() {
-                    let arg_value = a.value.interpret(symbols, current_scope)?;
-
-                    // First argument should be "self" for methods
-                    if i == 0 && a.name == "self" {
-                        receiver = Some(arg_value);
-                    } else {
-                        evaluated_args.push(arg_value);
-                    }
-                }
-
-                if let Some(recv) = receiver {
-                    // Execute built-in method
-                    builtin.execute(recv, evaluated_args).map_err(|e| {
-                        Box::new(RuntimeError::new(&e.to_string(), None, None))
-                            as Box<dyn std::error::Error>
-                    })
-                } else {
-                    Err(Box::new(RuntimeError::new(
-                        &format!("Built-in method {fn_name} called without 'self' argument"),
-                        None,
-                        None,
-                    )))
-                }
-            } else {
-                // Regular user-defined function
-                if args.len() != value.params.len() {
-                    return Err(Box::new(RuntimeError::new(
-                        &format!("Function {fn_name} called with wrong number of arguments"),
-                        None,
-                        None,
-                    )));
-                }
-
-                for a in args {
-                    let arg_value = a.value.interpret(symbols, current_scope)?;
-
-                    if let Some(assign_to_index) = symbols.get_index_in_scope(&a.name, environment)
-                    {
-                        symbols.update_runtime_value(arg_value, &(environment, assign_to_index));
-                    } else {
-                        return Err(Box::new(RuntimeError::new(
-                            &format!(
-                                "Argument '{}' does not match any function parameter",
-                                a.name
-                            ),
-                            None,
-                            None,
-                        )));
-                    }
-                }
-
-                interpret_lambda(symbols, &value, environment)
-            }
-        }
-        _ => {
-            if !args.is_empty() {
-                return Err(Box::new(RuntimeError::new(
-                    &format!(
-                        "Function {} called with {} args but is not a lambda",
-                        fn_name,
-                        args.len()
-                    ),
-                    None,
-                    None,
-                )));
-            }
-            lm.interpret(symbols, current_scope)
-        }
-    }
-}
-
-fn interpret_lambda(
-    symbols: &mut SymbolTable,
-    value: &Function,
-    environment: usize,
-) -> InterpreterResult {
-    value.body.interpret(symbols, environment)
-}
-
-fn interpret_var(
-    symbols: &mut SymbolTable,
-    _name: &str,
-    index: &(usize, usize),
-) -> InterpreterResult {
-    // Optimization: Borrow instead of cloning, then only clone what we need
-    let stored_value = symbols.borrow_runtime_value(*index);
-
-    match stored_value {
-        Expr::RuntimeData(d) => Ok(Expr::literal(d.clone())),
-        _ => Ok(stored_value.clone()),
-    }
-}
-
-// Given scopes in 'symbols', evaluate 'cond' within scope 'current_scope' as true or false
-fn interprets_as_true(
-    symbols: &mut SymbolTable,
-    current_scope: usize,
-    cond: &Expr,
-) -> Result<bool, Box<dyn Error>> {
-    match cond.interpret(symbols, current_scope)? {
-        Expr::Literal {
-            value: LiteralData::Bool(b),
-            ..
-        }
-        | Expr::RuntimeData(LiteralData::Bool(b)) => Ok(b),
-        other => Err(Box::new(RuntimeError::new(
-            &format!("Can't use expression '{other:?}' as boolean"),
-            None,
-            None,
-        ))),
-    }
-}
-
-fn interpret_if(
-    symbols: &mut SymbolTable,
-    cond: &Expr,
-    then: &Expr,
-    final_else: &Expr,
-    current_scope: usize,
-) -> InterpreterResult {
-    if interprets_as_true(symbols, current_scope, cond)? {
-        then.interpret(symbols, current_scope)
-    } else {
-        final_else.interpret(symbols, current_scope)
-    }
-}
-
-fn interpret_while(
-    symbols: &mut SymbolTable,
-    current_scope: usize,
-    cond: &Expr,
-    body: &Expr,
-) -> InterpreterResult {
-    while interprets_as_true(symbols, current_scope, cond)? {
-        body.interpret(symbols, current_scope)?;
-    }
-    Ok(Expr::Unit)
-}
-
-impl LiteralData {
-    fn apply_binary_operator(&self, rhs: &LiteralData, op: &Operator) -> InterpreterResult {
-        use LiteralData::*;
-        use Operator::*;
-
-        let result = match (op, self, rhs) {
-            (Add, Int(l), Int(r)) => Int(l + r),
-            (Add, Flt(l), Flt(r)) => Flt(l + r),
-            // Int→Flt promotion for Add
-            (Add, Flt(l), Int(r)) => Flt(l + (*r as f64)),
-            (Add, Int(l), Flt(r)) => Flt((*l as f64) + r),
-            (Add, Str(l), Str(r)) => {
-                // Strings are stored without quotes: plain concatenation.
-                let mut result = String::with_capacity(l.len() + r.len());
-                result.push_str(l);
-                result.push_str(r);
-                LiteralData::Str(result.into())
-            }
-            (Sub, Int(l), Int(r)) => Int(l - r),
-            (Sub, Flt(l), Flt(r)) => Flt(l - r),
-            // Int→Flt promotion for Sub
-            (Sub, Flt(l), Int(r)) => Flt(l - (*r as f64)),
-            (Sub, Int(l), Flt(r)) => Flt((*l as f64) - r),
-            (Mul, Int(l), Int(r)) => Int(l * r),
-            (Mul, Flt(l), Flt(r)) => Flt(l * r),
-            // Int→Flt promotion for Mul
-            (Mul, Flt(l), Int(r)) => Flt(l * (*r as f64)),
-            (Mul, Int(l), Flt(r)) => Flt((*l as f64) * r),
-            (Div, Int(_), Int(r)) if *r == 0 => {
-                return Err(RuntimeError::new("Division by zero", None, None).into());
-            }
-            (Div, Int(l), Int(r)) => Int(l / r),
-            (Div, Flt(l), Flt(r)) => Flt(l / r),
-            // Int→Flt promotion for Div
-            (Div, Flt(l), Int(r)) => Flt(l / (*r as f64)),
-            (Div, Int(l), Flt(r)) => Flt((*l as f64) / r),
-
-            (Gt, Int(l), Int(r)) => Bool(l > r),
-            (Gt, Flt(l), Flt(r)) => Bool(l > r),
-            // Int→Flt promotion for Gt
-            (Gt, Flt(l), Int(r)) => Bool(l > &(*r as f64)),
-            (Gt, Int(l), Flt(r)) => Bool(&(*l as f64) > r),
-
-            (Lt, Int(l), Int(r)) => Bool(l < r),
-            (Lt, Flt(l), Flt(r)) => Bool(l < r),
-            // Int→Flt promotion for Lt
-            (Lt, Flt(l), Int(r)) => Bool(l < &(*r as f64)),
-            (Lt, Int(l), Flt(r)) => Bool(&(*l as f64) < r),
-
-            (Gte, Int(l), Int(r)) => Bool(l >= r),
-            (Gte, Flt(l), Flt(r)) => Bool(l >= r),
-            // Int→Flt promotion for Gte
-            (Gte, Flt(l), Int(r)) => Bool(l >= &(*r as f64)),
-            (Gte, Int(l), Flt(r)) => Bool(&(*l as f64) >= r),
-
-            (Lte, Int(l), Int(r)) => Bool(l <= r),
-            (Lte, Flt(l), Flt(r)) => Bool(l <= r),
-            // Int→Flt promotion for Lte
-            (Lte, Flt(l), Int(r)) => Bool(l <= &(*r as f64)),
-            (Lte, Int(l), Flt(r)) => Bool(&(*l as f64) <= r),
-
-            (Eq, Int(l), Int(r)) => Bool(l == r),
-            (Eq, Flt(l), Flt(r)) => Bool(l == r),
-            // Int→Flt promotion for Eq
-            (Eq, Flt(l), Int(r)) => Bool(l == &(*r as f64)),
-            (Eq, Int(l), Flt(r)) => Bool(&(*l as f64) == r),
-            (Eq, Bool(l), Bool(r)) => Bool(l == r),
-            (Eq, Str(ref l), Str(ref r)) => Bool(l == r),
-
-            (Neq, Int(l), Int(r)) => Bool(l != r),
-            (Neq, Flt(l), Flt(r)) => Bool(l != r),
-            // Int→Flt promotion for Neq
-            (Neq, Flt(l), Int(r)) => Bool(l != &(*r as f64)),
-            (Neq, Int(l), Flt(r)) => Bool(&(*l as f64) != r),
-            (Neq, Bool(l), Bool(r)) => Bool(l != r),
-            (Neq, Str(l), Str(r)) => Bool(l != r),
-            (And, Bool(l), Bool(r)) => Bool(*l && *r),
-            (Or, Bool(l), Bool(r)) => Bool(*l || *r),
-            _ => {
-                // The type checker and parser should have prevented us from
-                // reaching this point.
-                let msg = format!("{op:?} not allowed on {self:?},{rhs:?}");
-                return Err(RuntimeError::new(&msg, None, None).into());
-            }
+        } = value
+        else {
+            return Err(err(
+                format!("internal error: function '{fn_name}' has no lambda body"),
+                span,
+            ));
         };
-        Ok(Expr::literal(result))
+        let closure = self.closure(func, *environment, frame);
+        self.store(fn_name, index, Value::Fn(closure), span, frame)?;
+        Ok(Value::Unit)
     }
-}
 
-/// The value an operand of `=`/`<>` denotes: a variable's runtime value is
-/// borrowed from the symbol table (no clone), anything else was evaluated
-/// into `evaluated` beforehand.
-fn equality_operand<'a>(
-    symbols: &'a SymbolTable,
-    expr: &'a Expr,
-    evaluated: &'a Option<Expr>,
-) -> &'a Expr {
-    match (evaluated, expr) {
-        (Some(value), _) => value,
-        (None, Expr::Variable { index, .. }) => symbols.borrow_runtime_value(*index),
-        (None, other) => other,
+    /// A frame for `scope`, nested in `parent`, sized for the scope's symbols.
+    fn new_frame(&self, scope: usize, parent: &Rc<Frame>) -> Rc<Frame> {
+        Frame::new(
+            scope,
+            self.symbols.slot_count(scope),
+            Some(Rc::clone(parent)),
+        )
     }
-}
 
-/// `=` and `<>` with structural equality (docs/SEMANTICS.md). Operands that
-/// are not plain variables are evaluated first, left before right.
-fn interpret_equality(
-    symbols: &mut SymbolTable,
-    left: &Expr,
-    op: &Operator,
-    right: &Expr,
-    current_scope: usize,
-) -> InterpreterResult {
-    let left_value = match left {
-        Expr::Variable { .. } => None,
-        other => Some(other.interpret(symbols, current_scope)?),
-    };
-    let right_value = match right {
-        Expr::Variable { .. } => None,
-        other => Some(other.interpret(symbols, current_scope)?),
-    };
-    let equal = compare_exprs_for_equality(
-        equality_operand(symbols, left, &left_value),
-        equality_operand(symbols, right, &right_value),
-    );
-    let result = if matches!(op, Operator::Eq) {
-        equal
-    } else {
-        !equal
-    };
-    // A literal, like every other operator's result from `apply_binary_operator`.
-    Ok(Expr::literal(LiteralData::Bool(result)))
-}
+    /// The statements of a program or block, in `frame`; the value is the
+    /// last one's (`Unit` when there is none).
+    fn eval_body(&mut self, body: &[Expr], frame: &Rc<Frame>) -> EvalResult {
+        let mut last = Value::Unit;
+        for stmt in body {
+            last = self.eval(stmt, frame)?;
+        }
+        Ok(last)
+    }
 
-fn interpret_binary(
-    symbols: &mut SymbolTable,
-    left: &Expr,
-    op: &Operator,
-    right: &Expr,
-    current_scope: usize,
-) -> InterpreterResult {
-    // Special handling for Range operator
-    if matches!(op, Operator::Range) {
-        let left_val = left.interpret(symbols, current_scope)?;
-        let right_val = right.interpret(symbols, current_scope)?;
+    fn eval_condition(
+        &mut self,
+        cond: &Expr,
+        frame: &Rc<Frame>,
+    ) -> Result<bool, Box<RuntimeError>> {
+        match self.eval(cond, frame)? {
+            Value::Bool(b) => Ok(b),
+            other => Err(err(
+                format!(
+                    "internal error: condition must be a Bool, got {}",
+                    other.kind()
+                ),
+                cond.span(),
+            )),
+        }
+    }
 
-        match (left_val, right_val) {
-            (
-                Expr::Literal {
-                    value: LiteralData::Int(start),
-                    ..
-                },
-                Expr::Literal {
-                    value: LiteralData::Int(end),
-                    ..
-                },
-            ) => {
-                return Ok(Expr::Range {
-                    start: LiteralData::Int(start),
-                    end: LiteralData::Int(end),
-                    span: Span::NONE,
-                });
+    /// `let x = v` and `x := v`: evaluate, then store. Both have no value.
+    fn eval_store(
+        &mut self,
+        name: &str,
+        index: (usize, usize),
+        value: &Expr,
+        span: Span,
+        frame: &Rc<Frame>,
+    ) -> EvalResult {
+        let value = self.eval(value, frame)?;
+        self.store(name, index, value, span, frame)?;
+        Ok(Value::Unit)
+    }
+
+    fn store(
+        &self,
+        name: &str,
+        index: (usize, usize),
+        value: Value,
+        span: Span,
+        frame: &Rc<Frame>,
+    ) -> Result<(), Box<RuntimeError>> {
+        if frame.set(index, value) {
+            Ok(())
+        } else {
+            Err(err(
+                format!("internal error: no frame for the scope of '{name}'"),
+                span,
+            ))
+        }
+    }
+
+    /// `and` and `or` short-circuit; every other operator evaluates both
+    /// operands, left first, and applies [`value::binary_op`].
+    fn eval_binary(
+        &mut self,
+        left: &Expr,
+        op: &Operator,
+        right: &Expr,
+        span: Span,
+        frame: &Rc<Frame>,
+    ) -> EvalResult {
+        match op {
+            Operator::And => {
+                if !self.eval_condition(left, frame)? {
+                    return Ok(Value::Bool(false));
+                }
+                Ok(Value::Bool(self.eval_condition(right, frame)?))
+            }
+            Operator::Or => {
+                if self.eval_condition(left, frame)? {
+                    return Ok(Value::Bool(true));
+                }
+                Ok(Value::Bool(self.eval_condition(right, frame)?))
             }
             _ => {
-                return Err(RuntimeError::new(
-                    "Range operator '..' requires integer operands",
-                    None,
-                    None,
-                )
-                .into());
+                let l = self.eval(left, frame)?;
+                let r = self.eval(right, frame)?;
+                value::binary_op(op, &l, &r).map_err(|message| err(message, span))
             }
         }
     }
 
-    // Equality is structural for every type (docs/SEMANTICS.md), so `=` and
-    // `<>` go through `compare_exprs_for_equality` before the literal fast
-    // paths below, which only know how to compare primitive values.
-    if matches!(op, Operator::Eq | Operator::Neq) {
-        return interpret_equality(symbols, left, op, right, current_scope);
-    }
-
-    let mut error: Option<RuntimeError> = None;
-    let mut result: InterpreterResult = Ok(Expr::Unit);
-
-    // This is repetaative because we are optimizing for the case where the expressions
-    // are literal values (primary expressions) and don't need to be interpreted.
-    // This saves a clone().
-    match (left, right) {
-        // FAST PATH: Variable × Variable (most common case in loops)
-        // Avoids full interpret() calls and directly accesses runtime values
-        (Expr::Variable { index: l_idx, .. }, Expr::Variable { index: r_idx, .. }) => {
-            let l_val = symbols.borrow_runtime_value(*l_idx);
-            let r_val = symbols.borrow_runtime_value(*r_idx);
-
-            match (l_val, r_val) {
-                (Expr::RuntimeData(l_data), Expr::RuntimeData(r_data))
-                | (Expr::Literal { value: l_data, .. }, Expr::RuntimeData(r_data))
-                | (Expr::RuntimeData(l_data), Expr::Literal { value: r_data, .. })
-                | (Expr::Literal { value: l_data, .. }, Expr::Literal { value: r_data, .. }) => {
-                    result = l_data.apply_binary_operator(r_data, op);
-                }
-                // Handle list concatenation for Variable × Variable
-                (
-                    Expr::RuntimeList {
-                        data_type: dt1,
-                        data: data1,
-                    },
-                    Expr::RuntimeList {
-                        data_type: _dt2,
-                        data: data2,
-                    },
-                ) if matches!(op, Operator::Add) => {
-                    let mut new_data = Vec::with_capacity(data1.len() + data2.len());
-                    new_data.extend(data1.iter().cloned());
-                    new_data.extend(data2.iter().cloned());
-                    result = Ok(Expr::RuntimeList {
-                        data_type: dt1.clone(),
-                        data: new_data,
-                    });
-                }
-                _ => {
-                    let msg = format!(
-                        "Variables must contain literal values for binary operations. Got {:?} and {:?}",
-                        l_val, r_val
-                    );
-                    error = Some(RuntimeError::new(&msg, None, None));
-                }
-            }
-        }
-        (Expr::Literal { value: l_value, .. }, Expr::Literal { value: r_value, .. }) => {
-            result = l_value.apply_binary_operator(r_value, op)
-        }
-        (_, Expr::Literal { value: r_value, .. }) => {
-            match left.interpret(symbols, current_scope)? {
-                Expr::Literal {
-                    value: ref l_value, ..
-                }
-                | Expr::RuntimeData(ref l_value) => {
-                    result = l_value.apply_binary_operator(r_value, op);
-                }
-                _ => {
-                    let msg = format!(
-                        "Result of {left:?} isn't a simple primary expression. Cannot apply {op:?} to it."
-                    );
-                    error = Some(RuntimeError::new(&msg, None, None));
-                }
-            }
-        }
-        (Expr::Literal { value: l_value, .. }, _) => {
-            match right.interpret(symbols, current_scope)? {
-                Expr::Literal {
-                    value: ref r_value, ..
-                }
-                | Expr::RuntimeData(ref r_value) => {
-                    result = l_value.apply_binary_operator(r_value, op);
-                }
-                _ => {
-                    let msg = format!(
-                        "Result of {right:?} isn't a simple primary expression. Cannot apply {op:?} to it."
-                    );
-                    error = Some(RuntimeError::new(&msg, None, None));
-                }
-            }
-        }
-        (_, _) => {
-            let l_value = left.interpret(symbols, current_scope)?;
-            let r_value = right.interpret(symbols, current_scope)?;
-            match (&l_value, &r_value) {
-                (
-                    Expr::Literal {
-                        value: ref l_data, ..
-                    }
-                    | Expr::RuntimeData(ref l_data),
-                    Expr::Literal {
-                        value: ref r_data, ..
-                    }
-                    | Expr::RuntimeData(ref r_data),
-                ) => {
-                    result = l_data.apply_binary_operator(r_data, op);
-                }
-                // Structs support only = and <>, which were handled above.
-                (Expr::RuntimeStruct { .. }, Expr::RuntimeStruct { .. }) => {
-                    let msg = format!(
-                        "Operator {op:?} not supported for structs. Only = and <> are allowed."
-                    );
-                    error = Some(RuntimeError::new(&msg, None, None));
-                }
-                // Handle list concatenation with +
-                (
-                    Expr::RuntimeList {
-                        data_type: dt1,
-                        data: data1,
-                    },
-                    Expr::RuntimeList {
-                        data_type: _dt2,
-                        data: data2,
-                    },
-                ) if matches!(op, Operator::Add) => {
-                    let mut new_data = Vec::with_capacity(data1.len() + data2.len());
-                    new_data.extend(data1.iter().cloned());
-                    new_data.extend(data2.iter().cloned());
-                    result = Ok(Expr::RuntimeList {
-                        data_type: dt1.clone(),
-                        data: new_data,
-                    });
-                }
-                _ => {
-                    let msg = format!(
-                        "Expressions don't evaluate to anything applicable to a binary operator: {:?}, {:?}",
-                        &left, &right
-                    );
-                    error = Some(RuntimeError::new(&msg, None, None));
-                }
-            }
+    fn eval_unary(
+        &mut self,
+        op: &Operator,
+        expr: &Expr,
+        span: Span,
+        frame: &Rc<Frame>,
+    ) -> EvalResult {
+        match op {
+            Operator::Not => Ok(Value::Bool(!self.eval_condition(expr, frame)?)),
+            other => Err(err(
+                format!(
+                    "internal error: `{}` is not a unary operator",
+                    crate::semantic::op_symbol(other)
+                ),
+                span,
+            )),
         }
     }
-    if let Some(e) = error {
-        Err(e.into())
-    } else {
+
+    /// `output(a, b, ...)`: each value is printed as soon as it is evaluated,
+    /// so anything before a failing argument still appears.
+    ///
+    /// Every value is followed by a space, the line by a newline. That
+    /// trailing space is what the JIT runtime prints today, and the two
+    /// backends must agree byte for byte; drop it here when the runtime does
+    /// (docs/SEMANTICS.md asks for single spaces between values only).
+    fn eval_output(&mut self, data: &[Expr], frame: &Rc<Frame>) -> EvalResult {
+        for expr in data {
+            let value = self.eval(expr, frame)?;
+            print!("{value} ");
+        }
+        println!();
+        Ok(Value::Unit)
+    }
+
+    /// A struct literal: the field values are evaluated in source order and
+    /// stored in the order the type declares its fields.
+    fn eval_struct_literal(
+        &mut self,
+        type_name: &str,
+        fields: &[(String, Expr)],
+        frame: &Rc<Frame>,
+    ) -> EvalResult {
+        let mut values: Vec<(Rc<str>, Value)> = Vec::with_capacity(fields.len());
+        for (name, expr) in fields {
+            values.push((name.as_str().into(), self.eval(expr, frame)?));
+        }
+        if let Some(DataType::Struct(def)) = self.symbols.lookup_type(type_name, frame.scope()) {
+            let declared: Vec<&str> = def.fields.iter().map(|p| p.name.as_str()).collect();
+            values.sort_by_key(|(name, _)| declared.iter().position(|d| *d == &**name));
+        }
+        Ok(Value::Struct(Rc::new(StructValue::new(type_name, values))))
+    }
+
+    /// `s.field := v`: mutate the struct the variable at `index` holds, in
+    /// place, so every binding sharing it sees the new value.
+    fn eval_field_assign(
+        &mut self,
+        field_name: &str,
+        value: &Expr,
+        index: (usize, usize),
+        span: Span,
+        frame: &Rc<Frame>,
+    ) -> EvalResult {
+        let value = self.eval(value, frame)?;
+        match frame.get(index) {
+            Some(Value::Struct(s)) => {
+                if s.set(field_name, value) {
+                    Ok(Value::Unit)
+                } else {
+                    Err(err(
+                        format!(
+                            "internal error: struct '{}' has no field '{field_name}'",
+                            s.type_name
+                        ),
+                        span,
+                    ))
+                }
+            }
+            Some(other) => Err(err(
+                format!(
+                    "internal error: cannot assign field '{field_name}' of a {}",
+                    other.kind()
+                ),
+                span,
+            )),
+            None => Err(err(
+                "internal error: field assignment target has no value",
+                span,
+            )),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Functions
+    // ------------------------------------------------------------------
+
+    /// The closure for a lambda evaluated in `env`.
+    fn closure(&mut self, func: &Function, scope: usize, env: &Rc<Frame>) -> Rc<Closure> {
+        let func = self
+            .functions
+            .entry(func as *const Function)
+            .or_insert_with(|| Rc::new(func.clone()));
+        Rc::new(Closure {
+            func: Rc::clone(func),
+            scope,
+            env: Rc::clone(env),
+        })
+    }
+
+    /// Call the function or method at `index` — a built-in method, a declared
+    /// function or method, or a function value held by a variable — with
+    /// `args`. `receiver` is the already evaluated value of `self` for a
+    /// method called with dot syntax; in a UFCS call it is the argument
+    /// named `self`.
+    ///
+    /// The arguments are evaluated in source order before anything else is
+    /// done (docs/SEMANTICS.md); they bind by name to declared functions and
+    /// methods, and by position when calling through a function value.
+    fn call(
+        &mut self,
+        index: (usize, usize),
+        name: &str,
+        receiver: Option<Value>,
+        args: &[KeywordArg],
+        span: Span,
+        frame: &Rc<Frame>,
+    ) -> EvalResult {
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(&arg.value, frame)?);
+        }
+        if let Some((builtin, params)) = self.symbols.builtin_at(&index) {
+            let mut ordered = bind_by_name(params, receiver, args, values)
+                .map_err(|message| err(message, span))?;
+            let receiver = ordered.remove(0);
+            return value::execute_builtin(builtin, &receiver, &ordered)
+                .map_err(|message| err(message, span));
+        }
+
+        let closure = match frame.get(index) {
+            Some(Value::Fn(closure)) => closure,
+            found => return Err(not_callable(name, found, span)),
+        };
+        let params = &closure.func.params;
+        let ordered = if receiver.is_some() || self.symbols.is_function(&index) {
+            bind_by_name(params, receiver, args, values).map_err(|message| err(message, span))?
+        } else if values.len() == params.len() {
+            values
+        } else {
+            return Err(arity_mismatch(name, params.len(), values.len(), span));
+        };
+        self.invoke(&closure, ordered, span)
+    }
+
+    /// Run `closure` with `values` bound to its parameters in order. The
+    /// call gets a fresh frame chained to the closure's environment.
+    ///
+    /// A `cpy` parameter is simply a mutable binding of the argument value;
+    /// nothing is deep-copied, so a struct passed to a `cpy` parameter is
+    /// still shared with the caller (structs have reference semantics).
+    fn invoke(&mut self, closure: &Rc<Closure>, values: Vec<Value>, span: Span) -> EvalResult {
+        if self.depth >= CALL_DEPTH_LIMIT {
+            return Err(depth_exceeded(span));
+        }
+        let frame = self.new_frame(closure.scope, &closure.env);
+        for (param, value) in closure.func.params.iter().zip(values) {
+            frame.set_slot(param.index.1, value);
+        }
+        self.depth += 1;
+        let result = self.eval_branch(&closure.func.body, &frame);
+        self.depth -= 1;
         result
     }
 }
 
-/// Structural equality of two evaluated expressions (docs/SEMANTICS.md):
-/// numbers and booleans by value (an `Int` and a `Flt` compare numerically,
-/// floats with IEEE `==`), strings by content, lists element-wise, maps
-/// entry-wise, ranges by bounds, structs by type name and field by field.
-/// Also used by the `contains` built-in.
-pub(crate) fn compare_exprs_for_equality(expr1: &Expr, expr2: &Expr) -> bool {
-    match (expr1, expr2) {
-        // Compare literals
-        (
-            Expr::Literal { value: l1, .. } | Expr::RuntimeData(l1),
-            Expr::Literal { value: l2, .. } | Expr::RuntimeData(l2),
-        ) => match (l1, l2) {
-            (LiteralData::Int(a), LiteralData::Flt(b)) => (*a as f64) == *b,
-            (LiteralData::Flt(a), LiteralData::Int(b)) => *a == (*b as f64),
-            _ => l1 == l2,
-        },
+// The error constructors below are kept out of the evaluation functions so
+// that their formatting temporaries do not widen the frames on the recursion
+// path.
 
-        // Compare structs recursively
-        (
-            Expr::RuntimeStruct {
-                type_name: t1,
-                fields: f1,
-            },
-            Expr::RuntimeStruct {
-                type_name: t2,
-                fields: f2,
-            },
-        ) => {
-            t1 == t2
-                && f1.len() == f2.len()
-                && f1.iter().all(|(name, val1)| {
-                    f2.get(name)
-                        .is_some_and(|val2| compare_exprs_for_equality(val1, val2))
-                })
-        }
+#[cold]
+fn depth_exceeded(span: Span) -> Box<RuntimeError> {
+    err(
+        format!("call depth limit of {CALL_DEPTH_LIMIT} exceeded"),
+        span,
+    )
+}
 
-        // Compare lists
-        (Expr::RuntimeList { data: d1, .. }, Expr::RuntimeList { data: d2, .. }) => {
-            d1.len() == d2.len()
-                && d1
-                    .iter()
-                    .zip(d2.iter())
-                    .all(|(v1, v2)| compare_exprs_for_equality(v1, v2))
-        }
-
-        // Compare maps
-        (Expr::RuntimeMap { data: d1, .. }, Expr::RuntimeMap { data: d2, .. }) => {
-            d1.len() == d2.len()
-                && d1.iter().all(|(k, v1)| {
-                    d2.get(k)
-                        .is_some_and(|v2| compare_exprs_for_equality(v1, v2))
-                })
-        }
-
-        // Compare ranges
-        (
-            Expr::Range {
-                start: start1,
-                end: end1,
-                ..
-            },
-            Expr::Range {
-                start: start2,
-                end: end2,
-                ..
-            },
-        ) => start1 == start2 && end1 == end2,
-
-        // Different types are not equal
-        _ => false,
+#[cold]
+fn not_callable(name: &str, found: Option<Value>, span: Span) -> Box<RuntimeError> {
+    match found {
+        Some(other) => err(
+            format!(
+                "internal error: '{name}' is not a function but a {}",
+                other.kind()
+            ),
+            span,
+        ),
+        None => err(
+            format!("internal error: function '{name}' has no value"),
+            span,
+        ),
     }
+}
+
+#[cold]
+fn arity_mismatch(name: &str, expected: usize, got: usize, span: Span) -> Box<RuntimeError> {
+    err(
+        format!("internal error: '{name}' takes {expected} arguments, got {got}"),
+        span,
+    )
+}
+
+#[cold]
+fn runtime_node() -> Box<RuntimeError> {
+    err(
+        "internal error: runtime data node in a program tree",
+        Span::NONE,
+    )
+}
+
+/// The value of the variable at `index`.
+fn load(frame: &Rc<Frame>, name: &str, index: (usize, usize), span: Span) -> EvalResult {
+    match frame.get(index) {
+        Some(value) => Ok(value),
+        None => Err(unbound(name, span)),
+    }
+}
+
+#[cold]
+fn unbound(name: &str, span: Span) -> Box<RuntimeError> {
+    err(
+        format!("internal error: variable '{name}' has no value"),
+        span,
+    )
+}
+
+/// A `Range` node with literal bounds (the grammar builds ranges as the `..`
+/// operator instead, but the node is a valid tree).
+fn range_literal(start: &LiteralData, end: &LiteralData, span: Span) -> EvalResult {
+    match (start, end) {
+        (LiteralData::Int(start), LiteralData::Int(end)) => Ok(Value::Range(*start, *end)),
+        _ => Err(err("internal error: range bounds must be integers", span)),
+    }
+}
+
+/// Arrange keyword arguments in the order of `params`. `receiver`, when
+/// given, is the value of the parameter named `self`. The analyser has
+/// already rejected unknown, duplicate and missing names, so a failure here
+/// is an internal error.
+fn bind_by_name(
+    params: &[Param],
+    receiver: Option<Value>,
+    args: &[KeywordArg],
+    values: Vec<Value>,
+) -> Result<Vec<Value>, String> {
+    let mut bound: Vec<Option<Value>> = vec![None; params.len()];
+    if let Some(receiver) = receiver {
+        let position = params
+            .iter()
+            .position(|p| p.name == "self")
+            .ok_or_else(|| "internal error: method has no `self` parameter".to_string())?;
+        bound[position] = Some(receiver);
+    }
+    for (arg, value) in args.iter().zip(values) {
+        let position = params
+            .iter()
+            .position(|p| p.name == arg.name)
+            .ok_or_else(|| format!("internal error: no parameter named '{}'", arg.name))?;
+        bound[position] = Some(value);
+    }
+    bound
+        .into_iter()
+        .zip(params)
+        .map(|(value, param)| {
+            value.ok_or_else(|| format!("internal error: missing argument '{}'", param.name))
+        })
+        .collect()
 }
