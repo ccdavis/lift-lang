@@ -236,8 +236,9 @@ impl From<KeyData> for LiteralData {
 
 // This is for using as keys and pattern matching: Floats
 // aren't able to act as HashMap keys and we wouldn't really
-// want them to.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+// want them to. `Ord` orders keys by value (a map only ever holds one key
+// type), which is the display and `keys()`/`values()` order.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum KeyData {
     Int(i64),
     Bool(bool),
@@ -301,7 +302,8 @@ impl std::fmt::Display for LiteralData {
             LiteralData::Int(i) => write!(f, "{i}"),
             LiteralData::Flt(fl) => write!(f, "{fl}"),
             LiteralData::Bool(b) => write!(f, "{b}"),
-            LiteralData::Str(s) => write!(f, "{}", &s),
+            // Strings are stored without quotes; display adds them.
+            LiteralData::Str(s) => write!(f, "'{}'", s),
         }
     }
 }
@@ -311,9 +313,32 @@ impl std::fmt::Display for KeyData {
         match self {
             KeyData::Int(i) => write!(f, "{i}"),
             KeyData::Bool(b) => write!(f, "{b}"),
-            KeyData::Str(s) => write!(f, "{}", &s),
+            KeyData::Str(s) => write!(f, "'{}'", s),
         }
     }
+}
+
+/// Turn the body of a string literal (the text between its quotes) into the
+/// string's content, processing the escapes `\'`, `\\`, `\n` and `\t`.
+/// Returns `None` for any other backslash sequence; the parser reports that
+/// as "unknown escape sequence".
+pub fn unescape_string_literal(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        out.push(match chars.next()? {
+            '\'' => '\'',
+            '\\' => '\\',
+            'n' => '\n',
+            't' => '\t',
+            _ => return None,
+        });
+    }
+    Some(out)
 }
 
 /// Built-in methods for String, List, and Map types
@@ -421,287 +446,97 @@ impl BuiltinMethod {
         }
     }
 
-    /// Execute this built-in method with the given receiver and arguments
+    /// Execute this built-in method with the given receiver and arguments.
+    ///
+    /// String content is stored without quotes, so the string methods work on
+    /// the value as-is. The index rules of `substring`/`slice` and the empty
+    /// delimiter rule of `split` are shared with the JIT runtime through
+    /// `crate::runtime::{checked_range, char_substring}` so both backends
+    /// agree (docs/SEMANTICS.md).
     pub fn execute(&self, receiver: Expr, args: Vec<Expr>) -> Result<Expr, Box<dyn Error>> {
         match self {
             // === String Methods ===
-            BuiltinMethod::StrUpper => match receiver {
-                Expr::Literal {
-                    value: LiteralData::Str(ref s),
-                    ..
-                }
-                | Expr::RuntimeData(LiteralData::Str(ref s)) => {
-                    let upper = s.trim_matches('\'').to_uppercase();
-                    Ok(Expr::RuntimeData(LiteralData::Str(
-                        format!("'{}'", upper).into(),
-                    )))
-                }
-                _ => Err("upper() can only be called on strings".into()),
-            },
+            BuiltinMethod::StrUpper => {
+                let s = str_receiver(&receiver, "upper")?;
+                Ok(str_value(s.to_uppercase()))
+            }
 
-            BuiltinMethod::StrLower => match receiver {
-                Expr::Literal {
-                    value: LiteralData::Str(ref s),
-                    ..
-                }
-                | Expr::RuntimeData(LiteralData::Str(ref s)) => {
-                    let lower = s.trim_matches('\'').to_lowercase();
-                    Ok(Expr::RuntimeData(LiteralData::Str(
-                        format!("'{}'", lower).into(),
-                    )))
-                }
-                _ => Err("lower() can only be called on strings".into()),
-            },
+            BuiltinMethod::StrLower => {
+                let s = str_receiver(&receiver, "lower")?;
+                Ok(str_value(s.to_lowercase()))
+            }
 
-            BuiltinMethod::StrSubstring => match receiver {
-                Expr::Literal {
-                    value: LiteralData::Str(ref s),
-                    ..
-                }
-                | Expr::RuntimeData(LiteralData::Str(ref s)) => {
-                    if args.len() != 2 {
-                        return Err("substring() requires exactly 2 arguments".into());
-                    }
+            BuiltinMethod::StrSubstring => {
+                let s = str_receiver(&receiver, "substring")?;
+                let (start, end) = two_int_args(&args, "substring")?;
+                let sub = crate::runtime::char_substring(s, start, end)?;
+                Ok(str_value(sub.to_string()))
+            }
 
-                    let str_content = s.trim_matches('\'');
-                    let (start_idx, end_idx) = match (&args[0], &args[1]) {
-                        (
-                            Expr::Literal {
-                                value: LiteralData::Int(start),
-                                ..
-                            }
-                            | Expr::RuntimeData(LiteralData::Int(start)),
-                            Expr::Literal {
-                                value: LiteralData::Int(end),
-                                ..
-                            }
-                            | Expr::RuntimeData(LiteralData::Int(end)),
-                        ) => (*start, *end),
-                        _ => return Err("substring() requires integer arguments".into()),
-                    };
+            BuiltinMethod::StrContains => {
+                let s = str_receiver(&receiver, "contains")?;
+                let needle = one_str_arg(&args, "contains")?;
+                Ok(bool_value(s.contains(needle)))
+            }
 
-                    let start_usize = start_idx.max(0) as usize;
-                    let end_usize = end_idx.max(0) as usize;
+            BuiltinMethod::StrTrim => {
+                let s = str_receiver(&receiver, "trim")?;
+                Ok(str_value(s.trim().to_string()))
+            }
 
-                    if start_usize <= end_usize && end_usize <= str_content.len() {
-                        let substring = &str_content[start_usize..end_usize];
-                        Ok(Expr::RuntimeData(LiteralData::Str(
-                            format!("'{}'", substring).into(),
-                        )))
-                    } else {
-                        Err(format!(
-                            "substring indices out of bounds: start={}, end={}, length={}",
-                            start_usize,
-                            end_usize,
-                            str_content.len()
-                        )
-                        .into())
-                    }
+            BuiltinMethod::StrSplit => {
+                let s = str_receiver(&receiver, "split")?;
+                let delim = one_str_arg(&args, "split")?;
+                if delim.is_empty() {
+                    return Err("split() delimiter must not be empty".into());
                 }
-                _ => Err("substring() can only be called on strings".into()),
-            },
+                let parts = s
+                    .split(delim)
+                    .map(|part| str_value(part.to_string()))
+                    .collect();
+                Ok(Expr::RuntimeList {
+                    data_type: DataType::Str,
+                    data: parts,
+                })
+            }
 
-            BuiltinMethod::StrContains => match receiver {
-                Expr::Literal {
-                    value: LiteralData::Str(ref s),
-                    ..
-                }
-                | Expr::RuntimeData(LiteralData::Str(ref s)) => {
-                    if args.len() != 1 {
-                        return Err("contains() requires exactly 1 argument".into());
-                    }
+            BuiltinMethod::StrReplace => {
+                let s = str_receiver(&receiver, "replace")?;
+                let (old, new) = two_str_args(&args, "replace")?;
+                Ok(str_value(s.replace(old, new)))
+            }
 
-                    let str_content = s.trim_matches('\'');
-                    match &args[0] {
-                        Expr::Literal {
-                            value: LiteralData::Str(ref needle),
-                            ..
-                        }
-                        | Expr::RuntimeData(LiteralData::Str(ref needle)) => {
-                            let needle_content = needle.trim_matches('\'');
-                            let contains = str_content.contains(needle_content);
-                            Ok(Expr::RuntimeData(LiteralData::Bool(contains)))
-                        }
-                        _ => Err("contains() requires a string argument".into()),
-                    }
-                }
-                _ => Err("contains() can only be called on strings".into()),
-            },
+            BuiltinMethod::StrStartsWith => {
+                let s = str_receiver(&receiver, "starts_with")?;
+                let prefix = one_str_arg(&args, "starts_with")?;
+                Ok(bool_value(s.starts_with(prefix)))
+            }
 
-            BuiltinMethod::StrTrim => match receiver {
-                Expr::Literal {
-                    value: LiteralData::Str(ref s),
-                    ..
-                }
-                | Expr::RuntimeData(LiteralData::Str(ref s)) => {
-                    let trimmed = s.trim_matches('\'').trim();
-                    Ok(Expr::RuntimeData(LiteralData::Str(
-                        format!("'{}'", trimmed).into(),
-                    )))
-                }
-                _ => Err("trim() can only be called on strings".into()),
-            },
+            BuiltinMethod::StrEndsWith => {
+                let s = str_receiver(&receiver, "ends_with")?;
+                let suffix = one_str_arg(&args, "ends_with")?;
+                Ok(bool_value(s.ends_with(suffix)))
+            }
 
-            BuiltinMethod::StrSplit => match receiver {
-                Expr::Literal {
-                    value: LiteralData::Str(ref s),
-                    ..
-                }
-                | Expr::RuntimeData(LiteralData::Str(ref s)) => {
-                    if args.len() != 1 {
-                        return Err("split() requires exactly 1 argument".into());
-                    }
-
-                    let str_content = s.trim_matches('\'');
-                    match &args[0] {
-                        Expr::Literal {
-                            value: LiteralData::Str(ref delim),
-                            ..
-                        }
-                        | Expr::RuntimeData(LiteralData::Str(ref delim)) => {
-                            let delim_content = delim.trim_matches('\'');
-                            let parts: Vec<Expr> = str_content
-                                .split(delim_content)
-                                .map(|part| {
-                                    Expr::RuntimeData(LiteralData::Str(
-                                        format!("'{}'", part).into(),
-                                    ))
-                                })
-                                .collect();
-                            Ok(Expr::RuntimeList {
-                                data_type: DataType::Str,
-                                data: parts,
-                            })
-                        }
-                        _ => Err("split() requires a string delimiter".into()),
-                    }
-                }
-                _ => Err("split() can only be called on strings".into()),
-            },
-
-            BuiltinMethod::StrReplace => match receiver {
-                Expr::Literal {
-                    value: LiteralData::Str(ref s),
-                    ..
-                }
-                | Expr::RuntimeData(LiteralData::Str(ref s)) => {
-                    if args.len() != 2 {
-                        return Err("replace() requires exactly 2 arguments".into());
-                    }
-
-                    let str_content = s.trim_matches('\'');
-                    match (&args[0], &args[1]) {
-                        (
-                            Expr::Literal {
-                                value: LiteralData::Str(ref old),
-                                ..
-                            }
-                            | Expr::RuntimeData(LiteralData::Str(ref old)),
-                            Expr::Literal {
-                                value: LiteralData::Str(ref new),
-                                ..
-                            }
-                            | Expr::RuntimeData(LiteralData::Str(ref new)),
-                        ) => {
-                            let old_content = old.trim_matches('\'');
-                            let new_content = new.trim_matches('\'');
-                            let replaced = str_content.replace(old_content, new_content);
-                            Ok(Expr::RuntimeData(LiteralData::Str(
-                                format!("'{}'", replaced).into(),
-                            )))
-                        }
-                        _ => Err("replace() requires two string arguments".into()),
-                    }
-                }
-                _ => Err("replace() can only be called on strings".into()),
-            },
-
-            BuiltinMethod::StrStartsWith => match receiver {
-                Expr::Literal {
-                    value: LiteralData::Str(ref s),
-                    ..
-                }
-                | Expr::RuntimeData(LiteralData::Str(ref s)) => {
-                    if args.len() != 1 {
-                        return Err("starts_with() requires exactly 1 argument".into());
-                    }
-
-                    let str_content = s.trim_matches('\'');
-                    match &args[0] {
-                        Expr::Literal {
-                            value: LiteralData::Str(ref prefix),
-                            ..
-                        }
-                        | Expr::RuntimeData(LiteralData::Str(ref prefix)) => {
-                            let prefix_content = prefix.trim_matches('\'');
-                            let starts = str_content.starts_with(prefix_content);
-                            Ok(Expr::RuntimeData(LiteralData::Bool(starts)))
-                        }
-                        _ => Err("starts_with() requires a string argument".into()),
-                    }
-                }
-                _ => Err("starts_with() can only be called on strings".into()),
-            },
-
-            BuiltinMethod::StrEndsWith => match receiver {
-                Expr::Literal {
-                    value: LiteralData::Str(ref s),
-                    ..
-                }
-                | Expr::RuntimeData(LiteralData::Str(ref s)) => {
-                    if args.len() != 1 {
-                        return Err("ends_with() requires exactly 1 argument".into());
-                    }
-
-                    let str_content = s.trim_matches('\'');
-                    match &args[0] {
-                        Expr::Literal {
-                            value: LiteralData::Str(ref suffix),
-                            ..
-                        }
-                        | Expr::RuntimeData(LiteralData::Str(ref suffix)) => {
-                            let suffix_content = suffix.trim_matches('\'');
-                            let ends = str_content.ends_with(suffix_content);
-                            Ok(Expr::RuntimeData(LiteralData::Bool(ends)))
-                        }
-                        _ => Err("ends_with() requires a string argument".into()),
-                    }
-                }
-                _ => Err("ends_with() can only be called on strings".into()),
-            },
-
-            BuiltinMethod::StrIsEmpty => match receiver {
-                Expr::Literal {
-                    value: LiteralData::Str(ref s),
-                    ..
-                }
-                | Expr::RuntimeData(LiteralData::Str(ref s)) => {
-                    let str_content = s.trim_matches('\'');
-                    Ok(Expr::RuntimeData(LiteralData::Bool(str_content.is_empty())))
-                }
-                _ => Err("is_empty() can only be called on strings".into()),
-            },
+            BuiltinMethod::StrIsEmpty => {
+                let s = str_receiver(&receiver, "is_empty")?;
+                Ok(bool_value(s.is_empty()))
+            }
 
             // === List Methods ===
             BuiltinMethod::ListFirst => match receiver {
-                Expr::RuntimeList { ref data, .. } => {
-                    if let Some(first_item) = data.first() {
-                        Ok(first_item.clone())
-                    } else {
-                        Err("first() called on empty list".into())
-                    }
-                }
+                Expr::RuntimeList { ref data, .. } => data
+                    .first()
+                    .cloned()
+                    .ok_or_else(|| "first() called on empty list".into()),
                 _ => Err("first() can only be called on lists".into()),
             },
 
             BuiltinMethod::ListLast => match receiver {
-                Expr::RuntimeList { ref data, .. } => {
-                    if let Some(last_item) = data.last() {
-                        Ok(last_item.clone())
-                    } else {
-                        Err("last() called on empty list".into())
-                    }
-                }
+                Expr::RuntimeList { ref data, .. } => data
+                    .last()
+                    .cloned()
+                    .ok_or_else(|| "last() called on empty list".into()),
                 _ => Err("last() can only be called on lists".into()),
             },
 
@@ -710,16 +545,11 @@ impl BuiltinMethod {
                     if args.len() != 1 {
                         return Err("contains() requires exactly 1 argument".into());
                     }
-
-                    let item_to_find = &args[0];
-                    let found = data.iter().any(|elem| match (elem, item_to_find) {
-                        (
-                            Expr::Literal { value: a, .. } | Expr::RuntimeData(a),
-                            Expr::Literal { value: b, .. } | Expr::RuntimeData(b),
-                        ) => a == b,
-                        _ => false,
-                    });
-                    Ok(Expr::RuntimeData(LiteralData::Bool(found)))
+                    // Structural equality, like `=` (docs/SEMANTICS.md).
+                    let found = data
+                        .iter()
+                        .any(|elem| crate::interpreter::compare_exprs_for_equality(elem, &args[0]));
+                    Ok(bool_value(found))
                 }
                 _ => Err("contains() can only be called on lists".into()),
             },
@@ -729,44 +559,13 @@ impl BuiltinMethod {
                     ref data,
                     ref data_type,
                 } => {
-                    if args.len() != 2 {
-                        return Err("slice() requires exactly 2 arguments".into());
-                    }
-
-                    let (start_idx, end_idx) = match (&args[0], &args[1]) {
-                        (
-                            Expr::Literal {
-                                value: LiteralData::Int(start),
-                                ..
-                            }
-                            | Expr::RuntimeData(LiteralData::Int(start)),
-                            Expr::Literal {
-                                value: LiteralData::Int(end),
-                                ..
-                            }
-                            | Expr::RuntimeData(LiteralData::Int(end)),
-                        ) => (*start, *end),
-                        _ => return Err("slice() requires integer arguments".into()),
-                    };
-
-                    let start_usize = start_idx.max(0) as usize;
-                    let end_usize = end_idx.max(0) as usize;
-
-                    if start_usize <= end_usize && end_usize <= data.len() {
-                        let sliced = data[start_usize..end_usize].to_vec();
-                        Ok(Expr::RuntimeList {
-                            data_type: data_type.clone(),
-                            data: sliced,
-                        })
-                    } else {
-                        Err(format!(
-                            "slice indices out of bounds: start={}, end={}, length={}",
-                            start_usize,
-                            end_usize,
-                            data.len()
-                        )
-                        .into())
-                    }
+                    let (start, end) = two_int_args(&args, "slice")?;
+                    let (start, end) =
+                        crate::runtime::checked_range("slice", start, end, data.len())?;
+                    Ok(Expr::RuntimeList {
+                        data_type: data_type.clone(),
+                        data: data[start..end].to_vec(),
+                    })
                 }
                 _ => Err("slice() can only be called on lists".into()),
             },
@@ -788,165 +587,156 @@ impl BuiltinMethod {
 
             BuiltinMethod::ListJoin => match receiver {
                 Expr::RuntimeList { ref data, .. } => {
-                    if args.len() != 1 {
-                        return Err("join() requires exactly 1 argument".into());
-                    }
-
-                    match &args[0] {
-                        Expr::Literal {
-                            value: LiteralData::Str(ref sep),
-                            ..
-                        }
-                        | Expr::RuntimeData(LiteralData::Str(ref sep)) => {
-                            let sep_content = sep.trim_matches('\'');
-
-                            let strings: Result<Vec<String>, Box<dyn Error>> = data
-                                .iter()
-                                .map(|elem| match elem {
-                                    Expr::Literal {
-                                        value: LiteralData::Str(s),
-                                        ..
-                                    }
-                                    | Expr::RuntimeData(LiteralData::Str(s)) => {
-                                        Ok(s.trim_matches('\'').to_string())
-                                    }
-                                    _ => {
-                                        Err("join() can only be called on lists of strings".into())
-                                    }
-                                })
-                                .collect();
-
-                            match strings {
-                                Ok(str_vec) => {
-                                    let joined = str_vec.join(sep_content);
-                                    Ok(Expr::RuntimeData(LiteralData::Str(
-                                        format!("'{}'", joined).into(),
-                                    )))
-                                }
-                                Err(e) => Err(e),
+                    let sep = one_str_arg(&args, "join")?;
+                    let mut parts: Vec<&str> = Vec::with_capacity(data.len());
+                    for elem in data {
+                        match as_str(elem) {
+                            Some(s) => parts.push(s),
+                            None => {
+                                return Err("join() can only be called on lists of strings".into())
                             }
                         }
-                        _ => Err("join() requires a string separator".into()),
                     }
+                    Ok(str_value(parts.join(sep)))
                 }
                 _ => Err("join() can only be called on lists".into()),
             },
 
             BuiltinMethod::ListIsEmpty => match receiver {
-                Expr::RuntimeList { ref data, .. } => {
-                    Ok(Expr::RuntimeData(LiteralData::Bool(data.is_empty())))
-                }
+                Expr::RuntimeList { ref data, .. } => Ok(bool_value(data.is_empty())),
                 _ => Err("is_empty() can only be called on lists".into()),
             },
 
             // === Map Methods ===
-            BuiltinMethod::MapKeys => {
-                match receiver {
-                    Expr::RuntimeMap {
-                        ref data,
-                        ref key_type,
-                        ..
-                    } => {
-                        let mut keys_vec: Vec<Expr> = data
-                            .keys()
-                            .map(|key| match key {
-                                KeyData::Int(i) => Expr::RuntimeData(LiteralData::Int(*i)),
-                                KeyData::Str(s) => Expr::RuntimeData(LiteralData::Str(s.clone())),
-                                KeyData::Bool(b) => Expr::RuntimeData(LiteralData::Bool(*b)),
-                            })
-                            .collect();
-
-                        // Sort keys for consistent output
-                        keys_vec.sort_by(|a, b| match (a, b) {
-                            (
-                                Expr::RuntimeData(LiteralData::Int(x)),
-                                Expr::RuntimeData(LiteralData::Int(y)),
-                            ) => x.cmp(y),
-                            (
-                                Expr::RuntimeData(LiteralData::Str(x)),
-                                Expr::RuntimeData(LiteralData::Str(y)),
-                            ) => x.cmp(y),
-                            (
-                                Expr::RuntimeData(LiteralData::Bool(x)),
-                                Expr::RuntimeData(LiteralData::Bool(y)),
-                            ) => x.cmp(y),
-                            _ => std::cmp::Ordering::Equal,
-                        });
-
-                        Ok(Expr::RuntimeList {
-                            data_type: key_type.clone(),
-                            data: keys_vec,
-                        })
-                    }
-                    _ => Err("keys() can only be called on maps".into()),
+            BuiltinMethod::MapKeys => match receiver {
+                Expr::RuntimeMap {
+                    ref data,
+                    ref key_type,
+                    ..
+                } => {
+                    // Keys in key order (docs/SEMANTICS.md).
+                    let mut keys: Vec<&KeyData> = data.keys().collect();
+                    keys.sort();
+                    let keys = keys
+                        .into_iter()
+                        .map(|key| Expr::RuntimeData(LiteralData::from(key.clone())))
+                        .collect();
+                    Ok(Expr::RuntimeList {
+                        data_type: key_type.clone(),
+                        data: keys,
+                    })
                 }
-            }
+                _ => Err("keys() can only be called on maps".into()),
+            },
 
-            BuiltinMethod::MapValues => {
-                match receiver {
-                    Expr::RuntimeMap {
-                        ref data,
-                        ref value_type,
-                        ..
-                    } => {
-                        // Extract values - order matches sorted keys
-                        let mut key_value_pairs: Vec<_> = data.iter().collect();
-                        key_value_pairs.sort_by(|(a, _), (b, _)| match (a, b) {
-                            (KeyData::Int(x), KeyData::Int(y)) => x.cmp(y),
-                            (KeyData::Str(x), KeyData::Str(y)) => x.cmp(y),
-                            (KeyData::Bool(x), KeyData::Bool(y)) => x.cmp(y),
-                            _ => std::cmp::Ordering::Equal,
-                        });
-
-                        let values_vec: Vec<Expr> =
-                            key_value_pairs.iter().map(|(_, v)| (*v).clone()).collect();
-                        Ok(Expr::RuntimeList {
-                            data_type: value_type.clone(),
-                            data: values_vec,
-                        })
-                    }
-                    _ => Err("values() can only be called on maps".into()),
+            BuiltinMethod::MapValues => match receiver {
+                Expr::RuntimeMap {
+                    ref data,
+                    ref value_type,
+                    ..
+                } => {
+                    // Values in key order, matching keys().
+                    let mut entries: Vec<(&KeyData, &Expr)> = data.iter().collect();
+                    entries.sort_by_key(|(k, _)| *k);
+                    let values = entries.into_iter().map(|(_, v)| v.clone()).collect();
+                    Ok(Expr::RuntimeList {
+                        data_type: value_type.clone(),
+                        data: values,
+                    })
                 }
-            }
+                _ => Err("values() can only be called on maps".into()),
+            },
 
             BuiltinMethod::MapContainsKey => match receiver {
                 Expr::RuntimeMap { ref data, .. } => {
                     if args.len() != 1 {
                         return Err("contains_key() requires exactly 1 argument".into());
                     }
-
-                    let key_data = match &args[0] {
-                        Expr::Literal {
-                            value: LiteralData::Int(i),
-                            ..
-                        }
-                        | Expr::RuntimeData(LiteralData::Int(i)) => KeyData::Int(*i),
-                        Expr::Literal {
-                            value: LiteralData::Str(s),
-                            ..
-                        }
-                        | Expr::RuntimeData(LiteralData::Str(s)) => KeyData::Str(s.clone()),
-                        Expr::Literal {
-                            value: LiteralData::Bool(b),
-                            ..
-                        }
-                        | Expr::RuntimeData(LiteralData::Bool(b)) => KeyData::Bool(*b),
+                    let key = match &args[0] {
+                        Expr::Literal { value: lit, .. } | Expr::RuntimeData(lit) => match lit {
+                            LiteralData::Int(i) => KeyData::Int(*i),
+                            LiteralData::Str(s) => KeyData::Str(s.clone()),
+                            LiteralData::Bool(b) => KeyData::Bool(*b),
+                            LiteralData::Flt(_) => {
+                                return Err("contains_key() key must be Int, Str, or Bool".into())
+                            }
+                        },
                         _ => return Err("contains_key() key must be Int, Str, or Bool".into()),
                     };
-
-                    let contains = data.contains_key(&key_data);
-                    Ok(Expr::RuntimeData(LiteralData::Bool(contains)))
+                    Ok(bool_value(data.contains_key(&key)))
                 }
                 _ => Err("contains_key() can only be called on maps".into()),
             },
 
             BuiltinMethod::MapIsEmpty => match receiver {
-                Expr::RuntimeMap { ref data, .. } => {
-                    Ok(Expr::RuntimeData(LiteralData::Bool(data.is_empty())))
-                }
+                Expr::RuntimeMap { ref data, .. } => Ok(bool_value(data.is_empty())),
                 _ => Err("is_empty() can only be called on maps".into()),
             },
         }
+    }
+}
+
+// ----- Argument helpers for the built-in methods -----------------------------
+
+fn str_value(s: String) -> Expr {
+    Expr::RuntimeData(LiteralData::Str(s.into()))
+}
+
+fn bool_value(b: bool) -> Expr {
+    Expr::RuntimeData(LiteralData::Bool(b))
+}
+
+/// The content of a string literal or runtime string value.
+fn as_str(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Literal {
+            value: LiteralData::Str(s),
+            ..
+        }
+        | Expr::RuntimeData(LiteralData::Str(s)) => Some(s),
+        _ => None,
+    }
+}
+
+fn as_int(expr: &Expr) -> Option<i64> {
+    match expr {
+        Expr::Literal {
+            value: LiteralData::Int(i),
+            ..
+        }
+        | Expr::RuntimeData(LiteralData::Int(i)) => Some(*i),
+        _ => None,
+    }
+}
+
+fn str_receiver<'a>(receiver: &'a Expr, method: &str) -> Result<&'a str, Box<dyn Error>> {
+    as_str(receiver).ok_or_else(|| format!("{method}() can only be called on strings").into())
+}
+
+fn one_str_arg<'a>(args: &'a [Expr], method: &str) -> Result<&'a str, Box<dyn Error>> {
+    if args.len() != 1 {
+        return Err(format!("{method}() requires exactly 1 argument").into());
+    }
+    as_str(&args[0]).ok_or_else(|| format!("{method}() requires a string argument").into())
+}
+
+fn two_str_args<'a>(args: &'a [Expr], method: &str) -> Result<(&'a str, &'a str), Box<dyn Error>> {
+    if args.len() != 2 {
+        return Err(format!("{method}() requires exactly 2 arguments").into());
+    }
+    match (as_str(&args[0]), as_str(&args[1])) {
+        (Some(a), Some(b)) => Ok((a, b)),
+        _ => Err(format!("{method}() requires two string arguments").into()),
+    }
+}
+
+fn two_int_args(args: &[Expr], method: &str) -> Result<(i64, i64), Box<dyn Error>> {
+    if args.len() != 2 {
+        return Err(format!("{method}() requires exactly 2 arguments").into());
+    }
+    match (as_int(&args[0]), as_int(&args[1])) {
+        (Some(a), Some(b)) => Ok((a, b)),
+        _ => Err(format!("{method}() requires integer arguments").into()),
     }
 }
 
@@ -1166,9 +956,13 @@ impl std::fmt::Display for Expr {
                 value_type,
                 data,
             } => {
-                let mut pairs: Vec<String> =
-                    data.iter().map(|(k, v)| format!("{}:{}", k, v)).collect();
-                pairs.sort(); // For consistent output
+                // Entries are displayed in key order (by value, not by text).
+                let mut entries: Vec<(&KeyData, &Expr)> = data.iter().collect();
+                entries.sort_by_key(|(k, _)| *k);
+                let pairs: Vec<String> = entries
+                    .iter()
+                    .map(|(k, v)| format!("{}:{}", k, v))
+                    .collect();
                 write!(f, "{{{}}}", pairs.join(","))
             }
             Expr::StructLiteral {

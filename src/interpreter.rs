@@ -345,7 +345,7 @@ impl Expr {
                         match data.get(&key) {
                             Some(value) => Ok(value.clone()),
                             None => Err(Box::new(RuntimeError::new(
-                                &format!("Key {:?} not found in map", key),
+                                &format!("Key {} not found in map", key),
                                 None,
                                 None,
                             ))),
@@ -401,8 +401,8 @@ impl Expr {
                         ..
                     }
                     | Expr::RuntimeData(LiteralData::Str(s)) => {
-                        // String length without quotes
-                        let len = s.trim_matches('\'').len() as i64;
+                        // Character count, not byte count (docs/SEMANTICS.md)
+                        let len = s.chars().count() as i64;
                         Ok(Expr::literal(LiteralData::Int(len)))
                     }
                     _ => Err(Box::new(RuntimeError::new(
@@ -880,14 +880,10 @@ impl LiteralData {
             (Add, Flt(l), Int(r)) => Flt(l + (*r as f64)),
             (Add, Int(l), Flt(r)) => Flt((*l as f64) + r),
             (Add, Str(l), Str(r)) => {
-                // Optimized string concatenation: pre-allocate with capacity
-                let l_content = l.trim_matches('\'');
-                let r_content = r.trim_matches('\'');
-                let mut result = String::with_capacity(l_content.len() + r_content.len() + 2);
-                result.push('\'');
-                result.push_str(l_content);
-                result.push_str(r_content);
-                result.push('\'');
+                // Strings are stored without quotes: plain concatenation.
+                let mut result = String::with_capacity(l.len() + r.len());
+                result.push_str(l);
+                result.push_str(r);
                 LiteralData::Str(result.into())
             }
             (Sub, Int(l), Int(r)) => Int(l - r),
@@ -961,6 +957,51 @@ impl LiteralData {
     }
 }
 
+/// The value an operand of `=`/`<>` denotes: a variable's runtime value is
+/// borrowed from the symbol table (no clone), anything else was evaluated
+/// into `evaluated` beforehand.
+fn equality_operand<'a>(
+    symbols: &'a SymbolTable,
+    expr: &'a Expr,
+    evaluated: &'a Option<Expr>,
+) -> &'a Expr {
+    match (evaluated, expr) {
+        (Some(value), _) => value,
+        (None, Expr::Variable { index, .. }) => symbols.borrow_runtime_value(*index),
+        (None, other) => other,
+    }
+}
+
+/// `=` and `<>` with structural equality (docs/SEMANTICS.md). Operands that
+/// are not plain variables are evaluated first, left before right.
+fn interpret_equality(
+    symbols: &mut SymbolTable,
+    left: &Expr,
+    op: &Operator,
+    right: &Expr,
+    current_scope: usize,
+) -> InterpreterResult {
+    let left_value = match left {
+        Expr::Variable { .. } => None,
+        other => Some(other.interpret(symbols, current_scope)?),
+    };
+    let right_value = match right {
+        Expr::Variable { .. } => None,
+        other => Some(other.interpret(symbols, current_scope)?),
+    };
+    let equal = compare_exprs_for_equality(
+        equality_operand(symbols, left, &left_value),
+        equality_operand(symbols, right, &right_value),
+    );
+    let result = if matches!(op, Operator::Eq) {
+        equal
+    } else {
+        !equal
+    };
+    // A literal, like every other operator's result from `apply_binary_operator`.
+    Ok(Expr::literal(LiteralData::Bool(result)))
+}
+
 fn interpret_binary(
     symbols: &mut SymbolTable,
     left: &Expr,
@@ -1001,6 +1042,13 @@ fn interpret_binary(
         }
     }
 
+    // Equality is structural for every type (docs/SEMANTICS.md), so `=` and
+    // `<>` go through `compare_exprs_for_equality` before the literal fast
+    // paths below, which only know how to compare primitive values.
+    if matches!(op, Operator::Eq | Operator::Neq) {
+        return interpret_equality(symbols, left, op, right, current_scope);
+    }
+
     let mut error: Option<RuntimeError> = None;
     let mut result: InterpreterResult = Ok(Expr::Unit);
 
@@ -1039,39 +1087,6 @@ fn interpret_binary(
                         data_type: dt1.clone(),
                         data: new_data,
                     });
-                }
-                // Handle struct comparison for Variable × Variable
-                (
-                    Expr::RuntimeStruct {
-                        type_name: type1,
-                        fields: fields1,
-                    },
-                    Expr::RuntimeStruct {
-                        type_name: type2,
-                        fields: fields2,
-                    },
-                ) if matches!(op, Operator::Eq | Operator::Neq) => {
-                    let structs_equal = if type1 != type2 {
-                        false
-                    } else if fields1.len() != fields2.len() {
-                        false
-                    } else {
-                        fields1.iter().all(|(field_name, field_value1)| {
-                            if let Some(field_value2) = fields2.get(field_name) {
-                                compare_exprs_for_equality(field_value1, field_value2)
-                            } else {
-                                false
-                            }
-                        })
-                    };
-
-                    let comparison_result = if matches!(op, Operator::Eq) {
-                        structs_equal
-                    } else {
-                        !structs_equal
-                    };
-
-                    result = Ok(Expr::RuntimeData(LiteralData::Bool(comparison_result)));
                 }
                 _ => {
                     let msg = format!(
@@ -1133,53 +1148,12 @@ fn interpret_binary(
                 ) => {
                     result = l_data.apply_binary_operator(r_data, op);
                 }
-                // Handle struct comparisons (only = and <>)
-                (
-                    Expr::RuntimeStruct {
-                        type_name: type1,
-                        fields: fields1,
-                    },
-                    Expr::RuntimeStruct {
-                        type_name: type2,
-                        fields: fields2,
-                    },
-                ) => {
-                    match op {
-                        Operator::Eq | Operator::Neq => {
-                            // Structs are equal if they have the same type and all fields match
-                            let structs_equal = if type1 != type2 {
-                                // Different types are never equal
-                                false
-                            } else if fields1.len() != fields2.len() {
-                                // Different number of fields
-                                false
-                            } else {
-                                // Check all fields match
-                                fields1.iter().all(|(field_name, field_value1)| {
-                                    if let Some(field_value2) = fields2.get(field_name) {
-                                        // Recursively compare field values
-                                        compare_exprs_for_equality(field_value1, field_value2)
-                                    } else {
-                                        false
-                                    }
-                                })
-                            };
-
-                            let comparison_result = if matches!(op, Operator::Eq) {
-                                structs_equal
-                            } else {
-                                !structs_equal
-                            };
-
-                            result = Ok(Expr::RuntimeData(LiteralData::Bool(comparison_result)));
-                        }
-                        _ => {
-                            let msg = format!(
-                                "Operator {op:?} not supported for structs. Only = and <> are allowed."
-                            );
-                            error = Some(RuntimeError::new(&msg, None, None));
-                        }
-                    }
+                // Structs support only = and <>, which were handled above.
+                (Expr::RuntimeStruct { .. }, Expr::RuntimeStruct { .. }) => {
+                    let msg = format!(
+                        "Operator {op:?} not supported for structs. Only = and <> are allowed."
+                    );
+                    error = Some(RuntimeError::new(&msg, None, None));
                 }
                 // Handle list concatenation with +
                 (
@@ -1217,14 +1191,22 @@ fn interpret_binary(
     }
 }
 
-// Helper function to recursively compare two expressions for equality
-fn compare_exprs_for_equality(expr1: &Expr, expr2: &Expr) -> bool {
+/// Structural equality of two evaluated expressions (docs/SEMANTICS.md):
+/// numbers and booleans by value (an `Int` and a `Flt` compare numerically,
+/// floats with IEEE `==`), strings by content, lists element-wise, maps
+/// entry-wise, ranges by bounds, structs by type name and field by field.
+/// Also used by the `contains` built-in.
+pub(crate) fn compare_exprs_for_equality(expr1: &Expr, expr2: &Expr) -> bool {
     match (expr1, expr2) {
         // Compare literals
         (
             Expr::Literal { value: l1, .. } | Expr::RuntimeData(l1),
             Expr::Literal { value: l2, .. } | Expr::RuntimeData(l2),
-        ) => l1 == l2,
+        ) => match (l1, l2) {
+            (LiteralData::Int(a), LiteralData::Flt(b)) => (*a as f64) == *b,
+            (LiteralData::Flt(a), LiteralData::Int(b)) => *a == (*b as f64),
+            _ => l1 == l2,
+        },
 
         // Compare structs recursively
         (

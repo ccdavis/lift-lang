@@ -627,6 +627,23 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
         self.runtime_funcs
             .insert("lift_struct_eq".to_string(), func_id);
 
+        // Structural equality on the other heap types, all with the same
+        // shape as lift_struct_eq: (ptr, ptr) -> i8.
+        // lift_list_eq(*const LiftList, *const LiftList) -> i8
+        // lift_map_eq(*const LiftMap, *const LiftMap) -> i8
+        // lift_range_eq(*const LiftRange, *const LiftRange) -> i8
+        for name in ["lift_list_eq", "lift_map_eq", "lift_range_eq"] {
+            let mut sig = self.module.make_signature();
+            sig.params.push(AbiParam::new(pointer_type)); // left
+            sig.params.push(AbiParam::new(pointer_type)); // right
+            sig.returns.push(AbiParam::new(types::I8));
+            let func_id = self
+                .module
+                .declare_function(name, cranelift_module::Linkage::Import, &sig)
+                .map_err(|e| format!("Failed to declare {}: {}", name, e))?;
+            self.runtime_funcs.insert(name.to_string(), func_id);
+        }
+
         // lift_output_struct(*const LiftStruct)
         let mut sig = self.module.make_signature();
         sig.params.push(AbiParam::new(pointer_type));

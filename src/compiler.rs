@@ -106,6 +106,9 @@ impl JITCompiler {
             runtime::lift_struct_get_field_type as *const u8,
         );
         builder.symbol("lift_struct_eq", runtime::lift_struct_eq as *const u8);
+        builder.symbol("lift_list_eq", runtime::lift_list_eq as *const u8);
+        builder.symbol("lift_map_eq", runtime::lift_map_eq as *const u8);
+        builder.symbol("lift_range_eq", runtime::lift_range_eq as *const u8);
         builder.symbol(
             "lift_output_struct",
             runtime::lift_output_struct as *const u8,
@@ -1980,7 +1983,7 @@ mod tests {
             body: vec![
                 Expr::Let {
                     var_name: "s".to_string(),
-                    value: Box::new(Expr::literal(LiteralData::Str("'hello'".into()))),
+                    value: Box::new(Expr::literal(LiteralData::Str("hello".into()))),
                     mutable: false,
                     index: (0, 0),
                     data_type: DataType::Str,
@@ -2027,7 +2030,7 @@ mod tests {
             body: vec![
                 Expr::Output {
                     data: vec![Expr::MethodCall {
-                        receiver: Box::new(Expr::literal(LiteralData::Str("'Hello World'".into()))),
+                        receiver: Box::new(Expr::literal(LiteralData::Str("Hello World".into()))),
                         method_name: "substring".to_string(),
                         fn_index: (0, 0),
                         args: vec![
@@ -2261,5 +2264,136 @@ mod tests {
         let result = compiler.compile_and_run(&expr_mut, &symbols).unwrap();
         assert_eq!(result, 0);
         // Should output: 1 (first key)
+    }
+
+    // ----- String / collection semantics (docs/SEMANTICS.md) through the JIT -----
+
+    /// Parse, prepare and JIT-run a program, returning its final value.
+    fn jit_eval(src: &str) -> i64 {
+        let mut ast = crate::grammar::ProgramParser::new()
+            .parse(src)
+            .unwrap_or_else(|e| panic!("{src}: parse error: {e}"));
+        let mut symbols = SymbolTable::new();
+        ast.prepare(&mut symbols)
+            .unwrap_or_else(|errs| panic!("{src}: {errs:?}"));
+        JITCompiler::new()
+            .unwrap()
+            .compile_and_run(&ast, &symbols)
+            .unwrap_or_else(|e| panic!("{src}: {e}"))
+    }
+
+    #[test]
+    fn test_compile_str_len_counts_characters() {
+        assert_eq!(jit_eval("len('héllo')"), 5);
+        assert_eq!(jit_eval("len('日本語')"), 3);
+        assert_eq!(jit_eval("len('')"), 0);
+        assert_eq!(jit_eval("len('hi' + ' there')"), 8);
+    }
+
+    #[test]
+    fn test_compile_str_escapes() {
+        assert_eq!(jit_eval(r"len('it\'s')"), 4);
+        assert_eq!(jit_eval(r"len('a\\b')"), 3);
+        assert_eq!(jit_eval(r"len('x\ty\n')"), 4);
+        assert_eq!(
+            jit_eval(r"if 'it\'s' = 'it' + '\'' + 's' { 1 } else { 0 }"),
+            1
+        );
+    }
+
+    #[test]
+    fn test_compile_str_equality_compares_content() {
+        assert_eq!(jit_eval("if 'ab' + 'c' = 'abc' { 1 } else { 0 }"), 1);
+        assert_eq!(jit_eval("if 'abc' <> 'abd' { 1 } else { 0 }"), 1);
+        assert_eq!(
+            jit_eval("let a = 'x' + 'y'; let b = 'xy'; if a = b { 1 } else { 0 }"),
+            1
+        );
+    }
+
+    #[test]
+    fn test_compile_str_substring_uses_character_indices() {
+        assert_eq!(
+            jit_eval("if 'héllo'.substring(start: 1, end: 3) = 'él' { 1 } else { 0 }"),
+            1
+        );
+        assert_eq!(jit_eval("len('héllo'.substring(start: 5, end: 5))"), 0);
+    }
+
+    #[test]
+    fn test_compile_str_upper_lower_unicode() {
+        assert_eq!(
+            jit_eval("if 'straße'.upper() = 'STRASSE' { 1 } else { 0 }"),
+            1
+        );
+        assert_eq!(jit_eval("if 'ÄÖ'.lower() = 'äö' { 1 } else { 0 }"), 1);
+    }
+
+    #[test]
+    fn test_compile_str_split_join_replace_trim() {
+        assert_eq!(jit_eval("len('a,b,,c'.split(delimiter: ','))"), 4);
+        assert_eq!(
+            jit_eval(
+                "if 'a,b,c'.split(delimiter: ',').join(separator: '-') = 'a-b-c' { 1 } else { 0 }"
+            ),
+            1
+        );
+        assert_eq!(
+            jit_eval("if 'hello'.replace(old: 'l', new: 'LL') = 'heLLLLo' { 1 } else { 0 }"),
+            1
+        );
+        assert_eq!(jit_eval("if '  pad  '.trim() = 'pad' { 1 } else { 0 }"), 1);
+        assert_eq!(jit_eval("if ''.is_empty() { 1 } else { 0 }"), 1);
+    }
+
+    #[test]
+    fn test_compile_map_keys_ordered_by_key_value() {
+        // Bindings are annotated: the type checker does not yet infer the
+        // element type of a method-call result for indexing.
+        assert_eq!(
+            jit_eval(
+                "let k: List of Int = #{2: 'a', 10: 'b', 1: 'c'}.keys(); k[0] * 100 + k[1] * 10 + k[2]"
+            ),
+            130
+        );
+        assert_eq!(
+            jit_eval(
+                "let v: List of Str = #{2: 'a', 10: 'b', 1: 'c'}.values(); if v.first() = 'c' { 1 } else { 0 }"
+            ),
+            1
+        );
+        assert_eq!(
+            jit_eval(
+                "let k: List of Str = #{'b': 1, 'a': 2}.keys(); if k.first() = 'a' { 1 } else { 0 }"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn test_compile_map_string_key_lookup_by_content() {
+        assert_eq!(jit_eval("let m = #{'b': 1, 'a': 2}; m['a'] + m['b']"), 3);
+        assert_eq!(jit_eval("let m = #{'ab': 7}; m['a' + 'b']"), 7);
+        assert_eq!(
+            jit_eval("if #{'ab': 7}.contains_key(key: 'a' + 'b') { 1 } else { 0 }"),
+            1
+        );
+    }
+
+    #[test]
+    fn test_compile_list_contains_and_slice() {
+        assert_eq!(
+            jit_eval("if ['a', 'b'].contains(item: 'b') { 1 } else { 0 }"),
+            1
+        );
+        assert_eq!(
+            jit_eval("if [1, 2, 3].contains(item: 4) { 1 } else { 0 }"),
+            0
+        );
+        assert_eq!(
+            jit_eval("let s = [1, 2, 3].slice(start: 1, end: 3); s.first() + s.last()"),
+            5
+        );
+        assert_eq!(jit_eval("len([1, 2, 3].slice(start: 3, end: 3))"), 0);
     }
 }

@@ -1,62 +1,168 @@
-// LiftMap — runtime representation of Lift maps with type-tagged keys/values.
-// MapKey holds the actual key content (not pointer addresses) so that
-// equality and hashing behave correctly across allocation churn.
+//! LiftMap — runtime representation of Lift maps with type-tagged keys/values.
+//!
+//! Entries live in a `BTreeMap` ordered by key value, so `keys()`, `values()`
+//! and output are sorted without any separate sort step. `MapKey` holds the
+//! actual key content (not pointer addresses) so that equality and ordering
+//! behave correctly across allocation churn; lookups with a string key borrow
+//! the string's bytes through [`KeyRef`] and never allocate.
+//!
+//! # Safety
+//! See the module-level contract in `runtime/mod.rs`: every `LiftMap` pointer
+//! must be null or live; a key of type `Str` must be a live Lift string;
+//! heap-typed values must be live values of the map's value type.
+#![warn(unsafe_op_in_unsafe_fn)]
 
-use std::collections::HashMap;
+use std::borrow::Borrow;
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::fmt;
 use std::os::raw::c_char;
 
-use super::lists::LiftList;
-use super::strings::alloc_rc_string;
+use super::lists::{new_list, LiftList};
+use super::strings::{alloc_rc_string, str_view};
 use super::{
-    is_heap_type_tag, release_heap_value, retain_heap_value, TYPE_BOOL, TYPE_INT, TYPE_STR,
+    is_heap_type_tag, release_heap_value, retain_heap_value, runtime_error, values_equal,
+    REFCOUNT_UNDERFLOW, TYPE_BOOL, TYPE_INT, TYPE_STR,
 };
 
-/// Map key that properly handles different types with correct equality/hashing.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// Owned map key. Equality and ordering go through [`KeyRef`] so they agree
+/// exactly with the borrowed form used for lookups.
+#[derive(Debug, Clone)]
 pub enum MapKey {
     Int(i64),
     Bool(bool),
-    Str(String), // Actual string content, not pointer address
+    Str(Box<str>), // Actual string content, not pointer address
+}
+
+/// Borrowed map key: what a lookup is performed with. Variant order defines
+/// the ordering between key types (a map only ever holds one type).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum KeyRef<'a> {
+    Int(i64),
+    Bool(bool),
+    Str(&'a str),
+}
+
+/// Anything that can be viewed as a [`KeyRef`]. `BTreeMap` lookups take a
+/// `&dyn AsKeyRef`, which both `MapKey` and `KeyRef` coerce to, so a string
+/// key can be looked up from a borrowed `&str` without building a `MapKey`.
+pub(crate) trait AsKeyRef {
+    fn as_key_ref(&self) -> KeyRef<'_>;
+}
+
+impl AsKeyRef for MapKey {
+    fn as_key_ref(&self) -> KeyRef<'_> {
+        match self {
+            MapKey::Int(v) => KeyRef::Int(*v),
+            MapKey::Bool(b) => KeyRef::Bool(*b),
+            MapKey::Str(s) => KeyRef::Str(s),
+        }
+    }
+}
+
+impl AsKeyRef for KeyRef<'_> {
+    fn as_key_ref(&self) -> KeyRef<'_> {
+        *self
+    }
+}
+
+impl<'a> Borrow<dyn AsKeyRef + 'a> for MapKey {
+    fn borrow(&self) -> &(dyn AsKeyRef + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn AsKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_key_ref() == other.as_key_ref()
+    }
+}
+
+impl Eq for dyn AsKeyRef + '_ {}
+
+impl PartialOrd for dyn AsKeyRef + '_ {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for dyn AsKeyRef + '_ {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_key_ref().cmp(&other.as_key_ref())
+    }
+}
+
+impl PartialEq for MapKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_key_ref() == other.as_key_ref()
+    }
+}
+
+impl Eq for MapKey {}
+
+impl PartialOrd for MapKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for MapKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_key_ref().cmp(&other.as_key_ref())
+    }
+}
+
+impl From<KeyRef<'_>> for MapKey {
+    fn from(key: KeyRef<'_>) -> Self {
+        match key {
+            KeyRef::Int(v) => MapKey::Int(v),
+            KeyRef::Bool(b) => MapKey::Bool(b),
+            KeyRef::Str(s) => MapKey::Str(s.into()),
+        }
+    }
+}
+
+/// Renders a key the way Lift displays it: ints and booleans bare, strings
+/// in single quotes.
+impl fmt::Display for KeyRef<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            KeyRef::Int(v) => write!(f, "{v}"),
+            KeyRef::Bool(b) => write!(f, "{b}"),
+            KeyRef::Str(s) => write!(f, "'{s}'"),
+        }
+    }
+}
+
+impl fmt::Display for MapKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_key_ref().fmt(f)
+    }
 }
 
 impl MapKey {
-    /// Convert an i64 (from FFI) to a MapKey based on type tag.
-    pub(crate) unsafe fn from_i64(val: i64, type_tag: i8) -> Option<Self> {
-        match type_tag {
-            TYPE_INT => Some(MapKey::Int(val)),
-            TYPE_BOOL => Some(MapKey::Bool(val != 0)),
-            TYPE_STR => {
-                let ptr = val as *const c_char;
-                if ptr.is_null() {
-                    return None;
-                }
-                let c_str = std::ffi::CStr::from_ptr(ptr);
-                if let Ok(s) = c_str.to_str() {
-                    Some(MapKey::Str(s.to_string()))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
-    }
-
-    /// Convert MapKey back to i64 for FFI (used when iterating keys).
+    /// Convert MapKey back to i64 for FFI (used when iterating keys). A
+    /// string key becomes a new refcounted string owned by the caller.
     pub(crate) fn to_i64(&self) -> i64 {
         match self {
             MapKey::Int(v) => *v,
-            MapKey::Bool(b) => {
-                if *b {
-                    1
-                } else {
-                    0
-                }
-            }
-            MapKey::Str(s) => {
-                // Allocate a refcounted string for the key
-                unsafe { alloc_rc_string(s) as i64 }
-            }
+            MapKey::Bool(b) => i64::from(*b),
+            MapKey::Str(s) => alloc_rc_string(s) as i64,
         }
+    }
+}
+
+/// View an FFI key value as a borrowed key according to the map's key type.
+///
+/// # Safety
+/// For `TYPE_STR`, `val` must be a live Lift string that outlives the result.
+unsafe fn key_ref<'a>(val: i64, key_type: i8) -> KeyRef<'a> {
+    match key_type {
+        TYPE_INT => KeyRef::Int(val),
+        TYPE_BOOL => KeyRef::Bool(val != 0),
+        // SAFETY: live Lift string (contract).
+        TYPE_STR => KeyRef::Str(unsafe { str_view(val as *const c_char) }),
+        _ => runtime_error("internal error: unsupported map key type"),
     }
 }
 
@@ -64,173 +170,224 @@ impl MapKey {
 #[repr(C)]
 pub struct LiftMap {
     pub refcount: i64,
-    pub entries: HashMap<MapKey, i64>,
+    pub entries: BTreeMap<MapKey, i64>,
     pub key_type: i8,   // Type tag for keys (TYPE_INT, TYPE_STR, etc.)
     pub value_type: i8, // Type tag for values
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn lift_map_new(capacity: i64, key_type: i8, value_type: i8) -> *mut LiftMap {
-    let cap = capacity.max(0) as usize;
-    let map = Box::new(LiftMap {
-        refcount: 1,
-        entries: HashMap::with_capacity(cap),
-        key_type,
-        value_type,
-    });
-    Box::into_raw(map)
+/// Borrow a map; null is an internal error.
+///
+/// # Safety
+/// `map` must be null or a live map that outlives the returned reference.
+unsafe fn map_ref<'a>(map: *const LiftMap) -> &'a LiftMap {
+    if map.is_null() {
+        runtime_error("internal error: null map");
+    }
+    // SAFETY: non-null live map (contract).
+    unsafe { &*map }
 }
 
+/// Create an empty map. `capacity` is accepted for symmetry with lists but a
+/// `BTreeMap` does not preallocate.
+///
+/// # Safety
+/// Always safe to call.
+#[no_mangle]
+pub unsafe extern "C" fn lift_map_new(capacity: i64, key_type: i8, value_type: i8) -> *mut LiftMap {
+    let _ = capacity;
+    Box::into_raw(Box::new(LiftMap {
+        refcount: 1,
+        entries: BTreeMap::new(),
+        key_type,
+        value_type,
+    }))
+}
+
+/// Insert or overwrite `key -> value`. Overwriting releases the old value if
+/// it is heap-typed. The key is only copied when it is new.
+///
+/// # Safety
+/// `map` must be a live map; `key` a value of its key type; a heap `value` a
+/// live value whose reference the map takes over.
 #[no_mangle]
 pub unsafe extern "C" fn lift_map_set(map: *mut LiftMap, key: i64, value: i64) {
     if map.is_null() {
-        return;
+        runtime_error("internal error: null map");
     }
-    let map_ref = &mut *map;
-    if let Some(map_key) = MapKey::from_i64(key, map_ref.key_type) {
-        // Release old heap-typed value if overwriting an existing key
-        if is_heap_type_tag(map_ref.value_type) {
-            if let Some(&old_val) = map_ref.entries.get(&map_key) {
-                release_heap_value(old_val, map_ref.value_type);
+    // SAFETY: non-null live map and key (contract).
+    let (map_ref, key) = unsafe { (&mut *map, key_ref(key, (*map).key_type)) };
+    match map_ref.entries.get_mut(&key as &dyn AsKeyRef) {
+        Some(slot) => {
+            let old = std::mem::replace(slot, value);
+            if is_heap_type_tag(map_ref.value_type) {
+                // SAFETY: the old value was a live value owned by the map.
+                unsafe { release_heap_value(old, map_ref.value_type) };
             }
         }
-        map_ref.entries.insert(map_key, value);
+        None => {
+            map_ref.entries.insert(MapKey::from(key), value);
+        }
     }
 }
 
+/// The value for `key`, retained so the caller owns a reference. A missing
+/// key is a runtime error.
+///
+/// # Safety
+/// `map` must be a live map and `key` a value of its key type.
 #[no_mangle]
 pub unsafe extern "C" fn lift_map_get(map: *const LiftMap, key: i64) -> i64 {
-    if map.is_null() {
-        return 0;
+    // SAFETY: live map and key (contract).
+    let (map_ref, key) = unsafe { (map_ref(map), key_ref(key, (*map).key_type)) };
+    let val = match map_ref.entries.get(&key as &dyn AsKeyRef) {
+        Some(&val) => val,
+        None => runtime_error(&format!("Key {key} not found in map")),
+    };
+    if is_heap_type_tag(map_ref.value_type) {
+        // SAFETY: live value (contract).
+        unsafe { retain_heap_value(val, map_ref.value_type) };
     }
-    let map_ref = &*map;
-    if let Some(map_key) = MapKey::from_i64(key, map_ref.key_type) {
-        let val = map_ref.entries.get(&map_key).copied().unwrap_or(0);
-        // Retain heap values so the caller owns a reference
-        if val != 0 && is_heap_type_tag(map_ref.value_type) {
-            retain_heap_value(val, map_ref.value_type);
-        }
-        val
-    } else {
-        0
-    }
+    val
 }
 
+/// Number of entries.
+///
+/// # Safety
+/// `map` must be a live map.
 #[no_mangle]
 pub unsafe extern "C" fn lift_map_len(map: *const LiftMap) -> i64 {
-    if map.is_null() {
-        return 0;
-    }
-    let map_ref = &*map;
-    map_ref.entries.len() as i64
+    // SAFETY: live map (contract).
+    unsafe { map_ref(map) }.entries.len() as i64
 }
 
+/// Alias of [`lift_map_release`].
+///
+/// # Safety
+/// As for `lift_map_release`.
 #[no_mangle]
 pub unsafe extern "C" fn lift_map_free(map: *mut LiftMap) {
-    lift_map_release(map);
+    // SAFETY: forwarded contract.
+    unsafe { lift_map_release(map) }
 }
 
+/// Increment the refcount (no-op for null).
+///
+/// # Safety
+/// `map` must be null or a live map.
 #[no_mangle]
 pub unsafe extern "C" fn lift_map_retain(map: *mut LiftMap) {
     if map.is_null() {
         return;
     }
-    (*map).refcount += 1;
+    // SAFETY: non-null live map (contract).
+    unsafe { (*map).refcount += 1 };
 }
 
+/// Decrement the refcount, releasing the values and freeing the map when it
+/// reaches zero (no-op for null). A count already at zero or below is an
+/// internal error.
+///
+/// # Safety
+/// `map` must be null or a live map; after the final release it must not be
+/// used again.
 #[no_mangle]
 pub unsafe extern "C" fn lift_map_release(map: *mut LiftMap) {
     if map.is_null() {
         return;
     }
-    (*map).refcount -= 1;
-    if (*map).refcount <= 0 {
-        // Release heap-typed values before dropping the map
-        // (MapKey::Str stores Rust Strings, dropped automatically with the HashMap)
-        if is_heap_type_tag((*map).value_type) {
-            let value_type = (*map).value_type;
-            for &val in (*map).entries.values() {
-                release_heap_value(val, value_type);
+    // SAFETY: non-null live map (contract).
+    unsafe {
+        match (*map).refcount {
+            1 => {
+                let owned = Box::from_raw(map);
+                // MapKey::Str stores Rust strings, dropped with the BTreeMap.
+                if is_heap_type_tag(owned.value_type) {
+                    for &val in owned.entries.values() {
+                        release_heap_value(val, owned.value_type);
+                    }
+                }
             }
+            n if n > 1 => (*map).refcount = n - 1,
+            _ => runtime_error(REFCOUNT_UNDERFLOW),
         }
-        let _ = Box::from_raw(map);
     }
 }
 
 // ----- Map methods -----------------------------------------------------------
 
+/// The keys in key order as a new list (string keys are fresh strings).
+///
+/// # Safety
+/// `map` must be a live map.
 #[no_mangle]
 pub unsafe extern "C" fn lift_map_keys(map: *const LiftMap) -> *mut LiftList {
-    if map.is_null() {
-        return std::ptr::null_mut();
-    }
-    let map_ref = &*map;
-    let mut keys: Vec<&MapKey> = map_ref.entries.keys().collect();
-    keys.sort(); // Sort for consistency
-
-    // Convert MapKey back to i64 for FFI
-    let key_values: Vec<i64> = keys.iter().map(|k| k.to_i64()).collect();
-
-    let list = Box::new(LiftList {
-        refcount: 1,
-        elements: key_values,
-        elem_type: map_ref.key_type,
-    });
-    Box::into_raw(list)
+    // SAFETY: live map (contract).
+    let map_ref = unsafe { map_ref(map) };
+    let keys: Vec<i64> = map_ref.entries.keys().map(MapKey::to_i64).collect();
+    new_list(keys, map_ref.key_type)
 }
 
+/// The values in key order as a new list (heap values retained).
+///
+/// # Safety
+/// `map` must be a live map.
 #[no_mangle]
 pub unsafe extern "C" fn lift_map_values(map: *const LiftMap) -> *mut LiftList {
-    if map.is_null() {
-        return std::ptr::null_mut();
-    }
-    let map_ref = &*map;
-    let mut key_value_pairs: Vec<(&MapKey, &i64)> = map_ref.entries.iter().collect();
-    key_value_pairs.sort_by_key(|&(k, _)| k); // Sort by key
-
-    let values: Vec<i64> = key_value_pairs.iter().map(|&(_, v)| *v).collect();
-
-    // Retain heap-typed values so the new list owns references
+    // SAFETY: live map (contract).
+    let map_ref = unsafe { map_ref(map) };
+    let values: Vec<i64> = map_ref.entries.values().copied().collect();
     if is_heap_type_tag(map_ref.value_type) {
         for &val in &values {
-            retain_heap_value(val, map_ref.value_type);
+            // SAFETY: live value (contract).
+            unsafe { retain_heap_value(val, map_ref.value_type) };
         }
     }
-
-    let list = Box::new(LiftList {
-        refcount: 1,
-        elements: values,
-        elem_type: map_ref.value_type,
-    });
-    Box::into_raw(list)
+    new_list(values, map_ref.value_type)
 }
 
+/// Whether `key` is present.
+///
+/// # Safety
+/// `map` must be a live map and `key` a value of its key type.
 #[no_mangle]
 pub unsafe extern "C" fn lift_map_contains_key(map: *const LiftMap, key: i64) -> i8 {
-    if map.is_null() {
-        return 0;
-    }
-    let map_ref = &*map;
-    if let Some(map_key) = MapKey::from_i64(key, map_ref.key_type) {
-        if map_ref.entries.contains_key(&map_key) {
-            1
-        } else {
-            0
-        }
-    } else {
-        0
-    }
+    // SAFETY: live map and key (contract).
+    let (map_ref, key) = unsafe { (map_ref(map), key_ref(key, (*map).key_type)) };
+    i8::from(map_ref.entries.contains_key(&key as &dyn AsKeyRef))
 }
 
+/// Whether the map has no entries.
+///
+/// # Safety
+/// `map` must be a live map.
 #[no_mangle]
 pub unsafe extern "C" fn lift_map_is_empty(map: *const LiftMap) -> i8 {
-    if map.is_null() {
-        return 1;
+    // SAFETY: live map (contract).
+    i8::from(unsafe { map_ref(map) }.entries.is_empty())
+}
+
+/// Structural equality: same key and value types, same entries, with values
+/// compared by [`values_equal`]. Two nulls are equal.
+///
+/// # Safety
+/// Each argument must be null or a live map.
+#[no_mangle]
+pub unsafe extern "C" fn lift_map_eq(a: *const LiftMap, b: *const LiftMap) -> i8 {
+    if a.is_null() || b.is_null() {
+        return i8::from(a.is_null() && b.is_null());
     }
-    let map_ref = &*map;
-    if map_ref.entries.is_empty() {
-        1
-    } else {
-        0
-    }
+    // SAFETY: non-null live maps (contract).
+    let (m1, m2) = unsafe { (&*a, &*b) };
+    let equal = m1.key_type == m2.key_type
+        && m1.value_type == m2.value_type
+        && m1.entries.len() == m2.entries.len()
+        && m1
+            .entries
+            .iter()
+            .zip(&m2.entries)
+            .all(|((k1, &v1), (k2, &v2))| {
+                // SAFETY: live values of the shared value type (contract).
+                k1 == k2 && unsafe { values_equal(v1, m1.value_type, v2, m2.value_type) }
+            });
+    i8::from(equal)
 }

@@ -1,4 +1,4 @@
-use crate::syntax::{Operator,DataType,Param,KeywordArg,Expr, Function, LiteralData, KeyData, StructDef, Span, ParseUserError};
+use crate::syntax::{Operator,DataType,Param,KeywordArg,Expr, Function, LiteralData, KeyData, StructDef, Span, ParseUserError, unescape_string_literal};
 use lalrpop_util::ParseError;
 
 grammar;
@@ -307,10 +307,14 @@ flt: f64 = {
   }),
 };
 
-// The quotes stay in the token for now; the string content, escapes and
-// storage without quotes are handled in the literal action (see `unescape`).
-str: String= {
-  <i:r"'([^'])*'"> => i.to_string(),
+// A string literal token keeps its quotes; the action strips them and
+// processes the escapes `\'`, `\\`, `\n` and `\t` (see
+// `unescape_string_literal`), so `LiteralData::Str` holds the bare content.
+// Any other backslash sequence is a parse error.
+str: String = {
+  <l:@L> <s:r"'([^'\\]|\\.)*'"> <r:@R> =>? unescape_string_literal(&s[1..s.len() - 1]).ok_or(ParseError::User {
+      error: ParseUserError { span: Span(l, r), message: "unknown escape sequence" },
+  }),
 };
 
 int: i64 = {
