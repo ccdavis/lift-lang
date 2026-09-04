@@ -78,21 +78,19 @@ fn jit_division_by_zero_inside_a_function_and_a_loop() {
     assert!(jit.stderr.contains("Division by zero"), "{}", jit.stderr);
 }
 
+/// A codegen failure is a positioned `CompileError` (kind `Codegen`), so the
+/// CLI prints it with a line and column like every other error. No user
+/// program reaches codegen with an unsupported construct any more, so the
+/// rendering is checked on the error value directly.
 #[test]
 fn jit_codegen_error_is_reported_with_its_position() {
-    // The checker accepts `output` of a function value; the JIT has no way
-    // to print one and reports where it gave up.
-    let src = "let f = Lambda (n: Int): Int { n };\noutput(1, f)";
-    let jit = cli(src, true);
-    assert_eq!(jit.status, Some(1), "{}", jit.stderr);
-    assert!(
-        jit.stderr.starts_with(
-            "Compilation Error: line 2, col 11: cannot output a value of type Fn(Int): Int"
-        ),
-        "{}",
-        jit.stderr
-    );
-    assert_eq!(jit.stdout, "", "nothing runs when compilation fails");
+    use lift_lang::semantic::CompileError;
+    use lift_lang::syntax::Span;
+    let src = "let x = 1;\nlet y = boom";
+    let err = CompileError::codegen("cannot compile this", Span(19, 23));
+    let shown = err.display_with_source(src);
+    assert!(shown.contains("line 2, col 9"), "got: {shown}");
+    assert!(shown.contains("cannot compile this"), "got: {shown}");
 }
 
 #[test]
@@ -158,4 +156,32 @@ fn jit_shadowing_and_scoped_release_agree_with_the_interpreter() {
          output(total); { let x = 2.5; output(x) }; output(x)",
     );
     assert_eq!(out, "'abc'\n5 3\n9\n2.5\n5\nUnit\n");
+}
+
+#[test]
+fn jit_prints_a_heap_typed_final_value_like_the_interpreter() {
+    for (src, expected) in [
+        ("[1, 2]", "[1,2]\n"),
+        ("'done'", "'done'\n"),
+        ("#{'a': 1}", "{'a':1}\n"),
+        ("1..3", "1..3\n"),
+    ] {
+        let interp = cli(src, false);
+        let jit = cli(src, true);
+        assert_eq!(interp.status, Some(0), "stderr: {}", interp.stderr);
+        assert_eq!(jit.status, Some(0), "stderr: {}", jit.stderr);
+        assert_eq!(interp.stdout, expected);
+        assert_eq!(jit.stdout, expected);
+    }
+}
+
+#[test]
+fn jit_outputs_function_values_like_the_interpreter() {
+    let src = "let f = Lambda (x: Int): Int { x + 1 };\noutput(f, 'and', f(x: 1))";
+    let interp = cli(src, false);
+    let jit = cli(src, true);
+    assert_eq!(interp.status, Some(0), "stderr: {}", interp.stderr);
+    assert_eq!(jit.status, Some(0), "stderr: {}", jit.stderr);
+    assert_eq!(interp.stdout, "<fn(Int): Int> 'and' 2\nUnit\n");
+    assert_eq!(jit.stdout, interp.stdout);
 }

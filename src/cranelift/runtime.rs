@@ -67,6 +67,7 @@ runtime_functions! {
     OutputFloat => "lift_output_float"(F64);
     OutputBool => "lift_output_bool"(I8);
     OutputStr => "lift_output_str"(P);
+    OutputText => "lift_output_text"(P);
     OutputNewline => "lift_output_newline"();
     OutputList => "lift_output_list"(P);
     OutputMap => "lift_output_map"(P);

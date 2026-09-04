@@ -45,24 +45,33 @@ struct Options {
     file: Option<String>,
 }
 
-fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
+enum Invocation {
+    Run(Options),
+    Help,
+}
+
+fn parse_args(args: impl Iterator<Item = String>) -> Result<Invocation, String> {
     let mut mode = Mode::Interpret;
     let mut file = None;
     for arg in args {
         match arg.as_str() {
             "--compile" | "-c" => mode = Mode::Compile,
-            "--help" | "-h" => return Err(USAGE.to_string()),
+            "--help" | "-h" => return Ok(Invocation::Help),
             _ if arg.starts_with('-') => return Err(format!("unknown option `{arg}`\n{USAGE}")),
             _ if file.is_some() => return Err(format!("only one program file expected\n{USAGE}")),
             _ => file = Some(arg),
         }
     }
-    Ok(Options { mode, file })
+    Ok(Invocation::Run(Options { mode, file }))
 }
 
 fn main() -> ExitCode {
     let options = match parse_args(std::env::args().skip(1)) {
-        Ok(options) => options,
+        Ok(Invocation::Run(options)) => options,
+        Ok(Invocation::Help) => {
+            write_stdout(|out| writeln!(out, "{USAGE}"));
+            return ExitCode::from(EXIT_OK);
+        }
         Err(message) => {
             eprintln!("{message}");
             return ExitCode::from(EXIT_TYPE);
@@ -192,7 +201,9 @@ fn history_path() -> Option<std::path::PathBuf> {
 }
 
 fn repl() -> u8 {
-    let parser = grammar::ProgramPartExprParser::new();
+    // Each REPL statement is analysed as a one-statement program, so type
+    // definitions are registered the same way they are in a file.
+    let parser = grammar::ProgramParser::new();
     let mut symbols = SymbolTable::new();
     // One interpreter for the session, so earlier statements' variables and
     // functions stay defined.
@@ -231,6 +242,9 @@ fn repl() -> u8 {
                     continue;
                 }
                 None => buffer.push_str(&line),
+            }
+            if buffer.trim().is_empty() {
+                continue 'statements;
             }
 
             let mut ast = match parser.parse(&buffer) {

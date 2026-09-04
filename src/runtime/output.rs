@@ -98,6 +98,19 @@ pub unsafe extern "C" fn lift_output_str(ptr: *const c_char) {
     output_value(|out| write!(out, "'{}'", s));
 }
 
+/// Print a string's content, without quotes, as one output value. Used for
+/// values that have no runtime formatter and whose text is fixed at compile
+/// time, such as functions (`<fn(Int): Int>`).
+///
+/// # Safety
+/// `ptr` must be a live Lift string.
+#[no_mangle]
+pub unsafe extern "C" fn lift_output_text(ptr: *const c_char) {
+    // SAFETY: live Lift string (contract).
+    let s = unsafe { str_view(ptr) };
+    output_value(|out| write!(out, "{}", s));
+}
+
 /// End the current output line.
 ///
 /// # Safety

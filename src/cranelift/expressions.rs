@@ -426,34 +426,53 @@ impl<M: Module> FnCtx<'_, '_, M> {
         Ok(Operand::unit())
     }
 
-    /// `output(a, b, ...)` — each value followed by a space, then a newline.
-    /// Has no value.
+    /// `output(a, b, ...)` — the values separated by single spaces, then a
+    /// newline. Has no value.
     pub(super) fn compile_output(&mut self, data: &[Expr]) -> Result<Operand, CompileError> {
         for expr in data {
             let operand = self.compile_value(expr, "an output argument")?;
-            let v = self.value_of(&operand, expr.span(), "output argument")?;
-            match &operand.ty {
-                DataType::Int => self.call_rt(Rt::OutputInt, &[v]),
-                DataType::Flt => self.call_rt(Rt::OutputFloat, &[v]),
-                DataType::Bool => {
-                    let b = self.builder.ins().ireduce(types::I8, v);
-                    self.call_rt(Rt::OutputBool, &[b])
-                }
-                DataType::Str => self.call_rt(Rt::OutputStr, &[v]),
-                DataType::Range => self.call_rt(Rt::OutputRange, &[v]),
-                DataType::List { .. } => self.call_rt(Rt::OutputList, &[v]),
-                DataType::Map { .. } => self.call_rt(Rt::OutputMap, &[v]),
-                DataType::Struct(_) => self.call_rt(Rt::OutputStruct, &[v]),
-                other => {
-                    return self.fail(
-                        expr.span(),
-                        format!("cannot output a value of type {other}"),
-                    )
-                }
-            };
+            self.output_operand(&operand, expr.span())?;
             self.release_owned(&operand)?;
         }
         self.call_rt(Rt::OutputNewline, &[]);
         Ok(Operand::unit())
+    }
+
+    /// Print one value through the runtime formatter for its type. The
+    /// runtime separates values on a line by itself. A function value has no
+    /// runtime formatter, so its text (`<fn(Int): Int>`, as the interpreter
+    /// prints it) is fixed here at compile time.
+    pub(super) fn output_operand(
+        &mut self,
+        operand: &Operand,
+        span: Span,
+    ) -> Result<(), CompileError> {
+        let v = self.value_of(operand, span, "output argument")?;
+        match &operand.ty {
+            DataType::Int => self.call_rt(Rt::OutputInt, &[v]),
+            DataType::Flt => self.call_rt(Rt::OutputFloat, &[v]),
+            DataType::Bool => {
+                let b = self.builder.ins().ireduce(types::I8, v);
+                self.call_rt(Rt::OutputBool, &[b])
+            }
+            DataType::Str => self.call_rt(Rt::OutputStr, &[v]),
+            DataType::Range => self.call_rt(Rt::OutputRange, &[v]),
+            DataType::List { .. } => self.call_rt(Rt::OutputList, &[v]),
+            DataType::Map { .. } => self.call_rt(Rt::OutputMap, &[v]),
+            DataType::Struct(_) => self.call_rt(Rt::OutputStruct, &[v]),
+            DataType::Fn {
+                params,
+                return_type,
+            } => {
+                let params: Vec<String> = params.iter().map(ToString::to_string).collect();
+                let text = format!("<fn({}): {return_type}>", params.join(", "));
+                let ptr = self.string_literal(&text, span)?;
+                self.call_rt(Rt::OutputText, &[ptr])
+            }
+            other => {
+                return self.fail(span, format!("cannot output a value of type {other}"));
+            }
+        };
+        Ok(())
     }
 }

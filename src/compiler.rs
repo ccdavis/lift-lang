@@ -24,6 +24,7 @@ fn runtime_symbol(rt: Rt) -> *const u8 {
         Rt::OutputFloat => runtime::lift_output_float as *const u8,
         Rt::OutputBool => runtime::lift_output_bool as *const u8,
         Rt::OutputStr => runtime::lift_output_str as *const u8,
+        Rt::OutputText => runtime::lift_output_text as *const u8,
         Rt::OutputNewline => runtime::lift_output_newline as *const u8,
         Rt::OutputList => runtime::lift_output_list as *const u8,
         Rt::OutputMap => runtime::lift_output_map as *const u8,

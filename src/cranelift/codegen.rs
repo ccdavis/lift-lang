@@ -158,7 +158,12 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             let result = cg.compile(expr)?;
             let value = match result.value {
                 None => cg.builder.ins().iconst(types::I64, 0),
+                // The CLI prints a primitive final value from the return
+                // register; a heap value is printed here, the way the
+                // interpreter prints its final value, and then released.
                 Some(_) if is_heap_type(&result.ty) => {
+                    cg.output_operand(&result, expr.span())?;
+                    cg.call_rt(Rt::OutputNewline, &[]);
                     cg.release_owned(&result)?;
                     cg.builder.ins().iconst(types::I64, 0)
                 }
