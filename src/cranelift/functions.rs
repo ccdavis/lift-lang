@@ -1086,16 +1086,22 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             }
         }
 
-        // Indirect call: the symbol resolves to a value of `Fn(...): T` type
+        // Indirect call: the symbol is a *variable* of `Fn(...): T` type
         // (typically a parameter holding a lambda's function pointer). We
         // load the pointer, build a Cranelift signature from the Fn type,
         // and emit `call_indirect`. Args are bound positionally — Fn types
-        // carry no parameter names.
-        if let Some(DataType::Fn {
-            params: fn_params,
-            return_type,
-        }) = symbols.get_symbol_type(index)
-        {
+        // carry no parameter names. (Declared functions also carry an `Fn`
+        // type in the symbol table; those are direct calls, below.)
+        if let (
+            false,
+            Some(DataType::Fn {
+                params: fn_params,
+                return_type,
+            }),
+        ) = (
+            symbols.is_function(index),
+            symbols.get_symbol_type(index),
+        ) {
             return Self::compile_indirect_call(
                 builder,
                 fn_name,

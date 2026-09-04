@@ -608,17 +608,23 @@ fn test_interpreter_if_without_else() {
     let parser = grammar::ProgramPartExprParser::new();
     let mut symbols = SymbolTable::new();
 
-    // Test if without else (returns Unit)
-    let mut ast = parser.parse("if false { 42 }").unwrap();
+    // An `if` without `else` has type Unit, whichever way the condition goes.
+    let mut ast = parser.parse("if false { output(42) }").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
     assert_eq!(result, Expr::Unit);
 
-    // Test if without else (condition is true)
-    let mut ast = parser.parse("if true { 42 }").unwrap();
+    let mut ast = parser.parse("if true { output(42) }").unwrap();
     ast.prepare(&mut symbols).unwrap();
     let result = ast.interpret(&mut symbols, 0).unwrap();
-    assert_eq!(result, Expr::literal(LiteralData::Int(42)));
+    assert_eq!(result, Expr::Unit);
+
+    // So its `then` branch may not produce a value (docs/SEMANTICS.md).
+    let mut ast = parser.parse("if true { 42 }").unwrap();
+    let errors = ast.prepare(&mut symbols).unwrap_err();
+    assert!(errors[0]
+        .to_string()
+        .contains("an `if` without `else` cannot produce a value"));
 }
 
 #[test]
@@ -1700,15 +1706,18 @@ fn test_if_expression_type_inference() {
         .unwrap();
     ast.prepare(&mut symbols).unwrap();
 
-    // Test 3: Type mismatch should fail
+    // Test 3: Type mismatch should fail, and say which types disagree
     let mut ast = parser
         .parse("let z = if true { 42 } else { 'string' }")
         .unwrap();
     let result = ast.prepare(&mut symbols);
     assert!(result.is_err());
-    assert!(result.unwrap_err()[0]
-        .to_string()
-        .contains("Cannot infer type"));
+    let message = result.unwrap_err()[0].to_string();
+    assert!(
+        message.contains("If branches must have compatible types")
+            && message.contains("expected Int, got Str"),
+        "got: {message}"
+    );
 
     // Test 4: If without else cannot be used in let
     let mut symbols2 = SymbolTable::new();
@@ -1717,7 +1726,7 @@ fn test_if_expression_type_inference() {
     assert!(result.is_err());
     assert!(result.unwrap_err()[0]
         .to_string()
-        .contains("Cannot infer type"));
+        .contains("an `if` without `else` cannot produce a value"));
 
     // Test 5: If expression in function return type
     let mut symbols3 = SymbolTable::new();

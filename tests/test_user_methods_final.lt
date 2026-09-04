@@ -73,7 +73,11 @@ output('Basic greet:', name.greet());                     // 'Hello, World'
 
 // Chain custom + built-in
 output('Chain custom+builtin:', name.exclaim().upper());  // 'WORLD!'
-output('Chain builtin+custom:', name.upper().exclaim());  // 'WORLD!'
+// A built-in returns Str, not Msg, so the result must be typed as Msg
+// before Msg's methods are available on it (aliases are nominal for
+// method lookup).
+let upper_name: Msg = name.upper();
+output('Chain builtin+custom:', upper_name.exclaim());   // 'WORLD!'
 
 // Test 4: Conditional logic in methods
 output('');

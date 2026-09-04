@@ -26,6 +26,9 @@ let msg2: Message = 'test';
 output('Chain exclaim+upper:', msg2.exclaim().upper());  // 'TEST!'
 
 let msg3: Message = 'world';
-output('Upper then exclaim:', msg3.shout().exclaim());   // 'WORLD!'
+// shout() returns Str, not Message; type the result as Message before
+// calling Message's methods on it (aliases are nominal for method lookup).
+let shouted: Message = msg3.shout();
+output('Upper then exclaim:', shouted.exclaim());        // 'WORLD!'
 
 output('String method tests completed')

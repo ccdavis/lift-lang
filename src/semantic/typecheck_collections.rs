@@ -1,143 +1,125 @@
-// Collection Type Checking
-//
-// Typing rules for list, map, and range literals, plus their runtime
-// counterparts. Element and key/value types are inferred from the literal's
-// contents when no annotation is present; empty collections have nothing to
-// infer from and so require one.
+//! Collection literal rules: lists, maps and ranges.
+//!
+//! Element and key/value types are inferred from the first element and
+//! recorded in the node; every other element must be compatible with it. An
+//! empty literal has nothing to infer from, so it needs an annotation on the
+//! `let` that binds it (which seeds the node's types before it is checked).
 
-use super::typecheck::typecheck;
-use super::{types_compatible, CompileError};
-use crate::symboltable::SymbolTable;
+use super::typecheck::{literal_type, Checker};
+use super::CompileError;
 use crate::syntax::{DataType, Expr, KeyData, LiteralData, Span};
 
-/// `[a, b, c]` — every element must have a type compatible with the first.
-pub(crate) fn list_literal(
-    data_type: &DataType,
-    data: &[Expr],
-    span: Span,
-    symbols: &SymbolTable,
-    scope: usize,
-) -> Result<DataType, CompileError> {
-    let Some((first, rest)) = data.split_first() else {
-        // Empty lists need explicit type annotation
-        if matches!(data_type, DataType::Unsolved) {
+impl Checker<'_> {
+    /// `[a, b, c]` — every element must be compatible with the first.
+    pub(crate) fn list_literal(
+        &mut self,
+        data_type: &mut DataType,
+        data: &mut [Expr],
+        span: Span,
+        scope: usize,
+    ) -> Result<DataType, CompileError> {
+        let Some((first, rest)) = data.split_first_mut() else {
+            if matches!(data_type, DataType::Unsolved) {
+                return Err(CompileError::typecheck(
+                    "Cannot infer type for empty list. Please provide a type annotation.",
+                    span,
+                ));
+            }
+            return Ok(DataType::List {
+                element_type: Box::new(data_type.clone()),
+            });
+        };
+
+        let element_type = self.check(first, scope)?;
+        if matches!(element_type, DataType::Unit) {
             return Err(CompileError::typecheck(
-                "Cannot infer type for empty list. Please provide a type annotation.",
-                span,
+                "a list element cannot be a value of type Unit",
+                first.span(),
             ));
         }
-        return Ok(DataType::List {
-            element_type: Box::new(data_type.clone()),
-        });
-    };
-
-    // Every element must be compatible with the first; report at the odd one out.
-    let first_type = typecheck(first, symbols, scope)?;
-    for elem in rest {
-        let elem_type = typecheck(elem, symbols, scope)?;
-        if !types_compatible(&first_type, &elem_type) {
-            return Err(CompileError::typecheck(
-                &format!(
-                    "List elements must have compatible types, found {first_type:?} and {elem_type:?}"
-                ),
+        for elem in rest {
+            let elem_type = self.check(elem, scope)?;
+            self.compatible(
+                &element_type,
+                &elem_type,
+                scope,
                 elem.span(),
-            ));
+                "List elements must have compatible types",
+            )?;
         }
+
+        if self.is_resolving() {
+            *data_type = element_type.clone();
+        }
+        Ok(DataType::List {
+            element_type: Box::new(element_type),
+        })
     }
 
-    Ok(DataType::List {
-        element_type: Box::new(first_type),
-    })
-}
+    /// `#{k: v, …}` — the key type comes from the first key, the value type
+    /// from the first value, and every other value must be compatible with it.
+    pub(crate) fn map_literal(
+        &mut self,
+        key_type: &mut DataType,
+        value_type: &mut DataType,
+        data: &mut [(KeyData, Expr)],
+        span: Span,
+        scope: usize,
+    ) -> Result<DataType, CompileError> {
+        let Some(((first_key, first_value), rest)) = data.split_first_mut() else {
+            if matches!(key_type, DataType::Unsolved) || matches!(value_type, DataType::Unsolved) {
+                return Err(CompileError::typecheck(
+                    "Cannot infer type for empty map. Please provide a type annotation.",
+                    span,
+                ));
+            }
+            return Ok(DataType::Map {
+                key_type: Box::new(key_type.clone()),
+                value_type: Box::new(value_type.clone()),
+            });
+        };
 
-/// A list value produced by the interpreter; its element type is already known.
-pub(crate) fn runtime_list(data_type: &DataType) -> Result<DataType, CompileError> {
-    Ok(DataType::List {
-        element_type: Box::new(data_type.clone()),
-    })
-}
-
-/// `#{k: v, …}` — key type comes from the first key, value type from the first
-/// value, and every remaining value must be compatible with it.
-pub(crate) fn map_literal(
-    key_type: &DataType,
-    value_type: &DataType,
-    data: &[(KeyData, Expr)],
-    span: Span,
-    symbols: &SymbolTable,
-    scope: usize,
-) -> Result<DataType, CompileError> {
-    // Infer key type if not specified
-    let actual_key_type = if !matches!(key_type, DataType::Unsolved) {
-        key_type.clone()
-    } else if !data.is_empty() {
-        // Determine key type from first entry
-        match &data[0].0 {
-            KeyData::Int(_) => DataType::Int,
-            KeyData::Str(_) => DataType::Str,
-            KeyData::Bool(_) => DataType::Bool,
-        }
-    } else {
-        return Err(CompileError::typecheck(
-            "Cannot infer key type for empty map. Please provide a type annotation.",
-            span,
-        ));
-    };
-
-    // Infer value type if not specified
-    let actual_value_type = if !matches!(value_type, DataType::Unsolved) {
-        value_type.clone()
-    } else if let Some((_, first_value)) = data.first() {
-        typecheck(first_value, symbols, scope)?
-    } else {
-        return Err(CompileError::typecheck(
-            "Cannot infer value type for empty map. Please provide a type annotation.",
-            span,
-        ));
-    };
-
-    // Check all values match the inferred type; report at the offending value.
-    for (_key, value) in data {
-        let value_type_actual = typecheck(value, symbols, scope)?;
-        if !types_compatible(&actual_value_type, &value_type_actual) {
+        let inferred_key = literal_type(&LiteralData::from(first_key.clone()));
+        let inferred_value = self.check(first_value, scope)?;
+        if matches!(inferred_value, DataType::Unit) {
             return Err(CompileError::typecheck(
-                &format!(
-                    "Map value type mismatch: expected {:?}, got {:?}",
-                    actual_value_type, value_type_actual
-                ),
-                value.span(),
+                "a map value cannot be a value of type Unit",
+                first_value.span(),
             ));
         }
+        for (_, value) in rest {
+            let actual = self.check(value, scope)?;
+            self.compatible(
+                &inferred_value,
+                &actual,
+                scope,
+                value.span(),
+                "Map value type mismatch",
+            )?;
+        }
+
+        if self.is_resolving() {
+            *key_type = inferred_key.clone();
+            *value_type = inferred_value.clone();
+        }
+        Ok(DataType::Map {
+            key_type: Box::new(inferred_key),
+            value_type: Box::new(inferred_value),
+        })
     }
 
-    Ok(DataType::Map {
-        key_type: Box::new(actual_key_type),
-        value_type: Box::new(actual_value_type),
-    })
-}
-
-/// A map value produced by the interpreter; its key/value types are known.
-pub(crate) fn runtime_map(
-    key_type: &DataType,
-    value_type: &DataType,
-) -> Result<DataType, CompileError> {
-    Ok(DataType::Map {
-        key_type: Box::new(key_type.clone()),
-        value_type: Box::new(value_type.clone()),
-    })
-}
-
-/// `start..end` — range literals are integer-bounded.
-pub(crate) fn range(
-    start: &LiteralData,
-    end: &LiteralData,
-    span: Span,
-) -> Result<DataType, CompileError> {
-    match (start, end) {
-        (LiteralData::Int(_), LiteralData::Int(_)) => Ok(DataType::Range),
-        _ => Err(CompileError::typecheck(
-            "Range literals must have integer bounds",
-            span,
-        )),
+    /// `start..end` — range literals are integer-bounded.
+    pub(crate) fn range(
+        start: &LiteralData,
+        end: &LiteralData,
+        span: Span,
+    ) -> Result<DataType, CompileError> {
+        match (start, end) {
+            (LiteralData::Int(_), LiteralData::Int(_)) => Ok(DataType::Range),
+            _ => Err(CompileError::typecheck(
+                "Range literals must have integer bounds",
+                span,
+            )),
+        }
     }
 }

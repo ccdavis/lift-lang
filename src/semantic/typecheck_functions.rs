@@ -1,408 +1,419 @@
-// Function and Method Type Checking
-//
-// Typing rules for calls, method calls, lambdas, and function definitions.
-//
-// Calls come in two shapes. A *direct* call resolves to a `DefineFunction` or
-// `Lambda` in the symbol table and is checked against that function's declared
-// parameters by keyword name. An *indirect* call resolves to a value of
-// `Fn(...): T` type — typically a parameter holding a lambda — and is checked
-// positionally, since `Fn` types carry no parameter names.
+//! Function and method rules: calls, method calls, lambdas and function
+//! definitions.
+//!
+//! Lift calls name their arguments. A call to a declared function or method
+//! (by dot syntax or UFCS, where the receiver is the argument named `self`)
+//! binds each argument to the parameter of that name: unknown, duplicate and
+//! missing names are errors, and each argument is checked against *its*
+//! parameter. A call through an `Fn`-typed value is positional, because an
+//! `Fn` type carries parameter types but no names; the argument names are
+//! ignored.
+//!
+//! Built-in methods go through the same binding, with the receiver's element,
+//! key and value types substituted into their registered signatures.
 
-use super::typecheck::{typecheck, DEBUG};
-use super::{resolve_type, types_compatible, types_compatible_with_resolution, CompileError};
-use crate::symboltable::SymbolTable;
-use crate::syntax::{DataType, Expr, KeywordArg, Span};
+use super::symbol_processing::Signature;
+use super::typecheck::{result_span, Checker};
+use super::CompileError;
+use crate::symboltable::function_type;
+use crate::syntax::{DataType, Expr, Function, KeywordArg, Param, Span};
 
-/// A call by name: `f(x: 1)`. Handles both direct calls to declared functions
-/// and indirect calls through an `Fn`-typed value.
-pub(crate) fn call(
-    fn_name: &str,
-    index: &(usize, usize),
-    args: &[KeywordArg],
-    span: Span,
-    symbols: &SymbolTable,
-    scope: usize,
-) -> Result<DataType, CompileError> {
-    // Indirect call: the symbol resolves to a value of `Fn(...): T` type
-    // (typically a parameter), not to a DefineFunction/Lambda. Validate
-    // arg count and types against the Fn type's signature; positional
-    // matching, since Fn types don't carry parameter names.
-    if let Some(DataType::Fn {
-        params: fn_params,
-        return_type,
-    }) = symbols.get_symbol_type(index)
-    {
-        if args.len() != fn_params.len() {
-            return Err(CompileError::typecheck(
-                &format!(
-                    "Function {} (Fn type) expects {} arguments, got {}",
-                    fn_name,
-                    fn_params.len(),
-                    args.len()
-                ),
-                span,
-            ));
-        }
-        for (i, arg) in args.iter().enumerate() {
-            let arg_type = typecheck(&arg.value, symbols, scope)?;
-            let expected = &fn_params[i];
-            if !matches!(expected, DataType::Unsolved) && !types_compatible(expected, &arg_type) {
+impl Checker<'_> {
+    /// Type every argument value, once, in source order.
+    fn check_args(
+        &mut self,
+        args: &mut [KeywordArg],
+        scope: usize,
+    ) -> Result<Vec<DataType>, CompileError> {
+        args.iter_mut()
+            .map(|arg| self.check(&mut arg.value, scope))
+            .collect()
+    }
+
+    /// Bind keyword arguments to `params` by name and check each against its
+    /// parameter. `callee` names the callee in messages ("function 'f'").
+    pub(crate) fn bind_arguments(
+        &self,
+        callee: &str,
+        params: &[Param],
+        args: &[KeywordArg],
+        arg_types: &[DataType],
+        call_span: Span,
+        scope: usize,
+    ) -> Result<(), CompileError> {
+        let mut seen: Vec<&str> = Vec::new();
+        for (arg, arg_type) in args.iter().zip(arg_types) {
+            let Some(param) = params.iter().find(|p| p.name == arg.name) else {
+                let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+                let message = if names.is_empty() {
+                    format!(
+                        "no parameter named '{}' in {callee}; it takes no arguments",
+                        arg.name
+                    )
+                } else {
+                    format!(
+                        "no parameter named '{}' in {callee}; parameters are {}",
+                        arg.name,
+                        names.join(", ")
+                    )
+                };
+                return Err(CompileError::name(&message, arg.span));
+            };
+            if seen.contains(&arg.name.as_str()) {
+                return Err(CompileError::structure(
+                    &format!("argument '{}' given more than once", arg.name),
+                    arg.span,
+                ));
+            }
+            seen.push(&arg.name);
+            if matches!(arg_type, DataType::Unit) {
                 return Err(CompileError::typecheck(
                     &format!(
-                        "argument {} type mismatch in call through Fn variable {}: \
-                             expected {:?}, got {:?}",
-                        i + 1,
-                        fn_name,
-                        expected,
-                        arg_type
+                        "argument '{}' of {callee} has no value (type Unit)",
+                        arg.name
                     ),
                     arg.value.span(),
                 ));
             }
+            self.compatible(
+                &param.data_type,
+                arg_type,
+                scope,
+                arg.value.span(),
+                &format!("type mismatch for argument '{}' of {callee}", arg.name),
+            )?;
         }
-        return Ok(*return_type);
+
+        let missing: Vec<String> = params
+            .iter()
+            .filter(|p| !seen.contains(&p.name.as_str()))
+            .map(|p| format!("'{}'", p.name))
+            .collect();
+        match missing.len() {
+            0 => Ok(()),
+            1 => Err(CompileError::structure(
+                &format!("missing argument {} for {callee}", missing[0]),
+                call_span,
+            )),
+            _ => Err(CompileError::structure(
+                &format!("missing arguments {} for {callee}", missing.join(", ")),
+                call_span,
+            )),
+        }
     }
 
-    // Get function type from symbol table
-    if let Some(fn_expr) = symbols.get_symbol_value(index) {
-        // Extract the function from either DefineFunction or Lambda
-        let func = match fn_expr {
-            Expr::DefineFunction { value, .. } => match value.as_ref() {
-                Expr::Lambda { value: f, .. } => f,
-                _ => {
-                    return Err(CompileError::typecheck(
-                        &format!("{fn_name} is not a function"),
-                        span,
-                    ))
-                }
-            },
-            Expr::Lambda { value: f, .. } => f,
-            _ => {
-                return Err(CompileError::typecheck(
-                    &format!("{fn_name} is not a function"),
-                    span,
-                ))
-            }
-        };
-
-        // Check if this is a UFCS call (method called with function syntax)
-        // If the function has a receiver_type, it's a method
-        let is_ufcs_call = func.receiver_type.is_some();
-
-        let expected_arg_count = func.params.len();
-        if args.len() != expected_arg_count {
-            return Err(CompileError::typecheck(
+    /// A call through a value of type `fn_type` (`Fn(...)`): positional, since
+    /// the type carries no parameter names.
+    #[allow(clippy::too_many_arguments)]
+    fn bind_positional(
+        &self,
+        fn_name: &str,
+        fn_type: &DataType,
+        param_types: &[DataType],
+        args: &[KeywordArg],
+        arg_types: &[DataType],
+        call_span: Span,
+        scope: usize,
+    ) -> Result<(), CompileError> {
+        if args.len() != param_types.len() {
+            let plural = if param_types.len() == 1 { "" } else { "s" };
+            return Err(CompileError::structure(
                 &format!(
-                    "Function {} expects {} arguments, got {}",
-                    fn_name,
-                    expected_arg_count,
+                    "function value '{fn_name}' of type {fn_type} takes {} argument{plural}, \
+                     got {}; calls through a function value are positional",
+                    param_types.len(),
                     args.len()
                 ),
-                span,
+                call_span,
             ));
         }
+        for (position, ((arg, arg_type), param_type)) in
+            args.iter().zip(arg_types).zip(param_types).enumerate()
+        {
+            if matches!(arg_type, DataType::Unit) {
+                return Err(CompileError::typecheck(
+                    &format!(
+                        "argument {} in call through function value '{fn_name}' \
+                         has no value (type Unit)",
+                        position + 1
+                    ),
+                    arg.value.span(),
+                ));
+            }
+            self.compatible(
+                param_type,
+                arg_type,
+                scope,
+                arg.value.span(),
+                &format!(
+                    "type mismatch for argument {} in call through function value '{fn_name}'",
+                    position + 1
+                ),
+            )?;
+        }
+        Ok(())
+    }
 
-        for (i, arg) in args.iter().enumerate() {
-            let arg_type = typecheck(&arg.value, symbols, scope)?;
-            let expected_type = &func.params[i].data_type;
-            if !matches!(expected_type, DataType::Unsolved) {
-                // Resolve TypeRefs for proper compatibility checking
-                let resolved_expected = if matches!(expected_type, DataType::TypeRef(_)) {
-                    resolve_type(expected_type, symbols, scope)?
-                } else {
-                    expected_type.clone()
+    /// `f(x: 1)` — a call by name. It is one of: a struct literal (the name
+    /// is a struct type; the node is rewritten to `StructLiteral`), a call to
+    /// a declared function, a UFCS call to a method (the first argument is
+    /// named `self`), or a call through an `Fn`-typed variable.
+    pub(crate) fn call(&mut self, expr: &mut Expr, scope: usize) -> Result<DataType, CompileError> {
+        let Expr::Call {
+            fn_name,
+            index,
+            args,
+            span,
+        } = expr
+        else {
+            return Err(CompileError::internal(
+                "call() on a non-call node",
+                expr.span(),
+            ));
+        };
+        let span = *span;
+
+        if self.is_resolving() {
+            if let Some(DataType::Struct(_)) = self.symbols().lookup_type(fn_name, scope) {
+                let type_name = fn_name.clone();
+                let mut fields = std::mem::take(args);
+                let result = self.struct_fields(&type_name, &mut fields, span, scope);
+                *expr = Expr::StructLiteral {
+                    type_name: type_name.clone(),
+                    fields: fields.into_iter().map(|a| (a.name, a.value)).collect(),
+                    span,
                 };
+                return result.map(|()| DataType::TypeRef(type_name));
+            }
+        }
 
-                let resolved_arg = if matches!(&arg_type, DataType::TypeRef(_)) {
-                    resolve_type(&arg_type, symbols, scope)?
-                } else {
-                    arg_type.clone()
-                };
+        let arg_types = self.check_args(args, scope)?;
 
-                if !types_compatible(&resolved_expected, &resolved_arg) {
-                    // Special message for UFCS where first arg is self
-                    let arg_num_display = if is_ufcs_call && i == 0 {
-                        "receiver (self)".to_string()
-                    } else if is_ufcs_call {
-                        format!("argument {}", i)
-                    } else {
-                        format!("argument {}", i + 1)
+        if self.is_resolving() {
+            *index = match self.symbols().find_index_reachable_from(fn_name, scope) {
+                Some(found) => found,
+                None => {
+                    let receiver = args.first().filter(|a| a.name == "self");
+                    let Some(receiver) = receiver else {
+                        return Err(CompileError::name(
+                            &format!("use of undeclared or not yet declared function '{fn_name}'"),
+                            span,
+                        ));
                     };
-                    return Err(CompileError::typecheck(
+                    self.find_method(&arg_types[0], fn_name, scope, receiver.value.span())?
+                }
+            };
+        }
+        let callee = *index;
+
+        if self.symbols().is_function(&callee) {
+            let signature = self.signature_at(&callee, fn_name, span)?;
+            let description = if signature.is_method {
+                format!("method '{fn_name}'")
+            } else {
+                format!("function '{fn_name}'")
+            };
+            let signature = if signature.builtin.is_some() {
+                let Some(position) = args.iter().position(|a| a.name == "self") else {
+                    return Err(CompileError::structure(
                         &format!(
-                            "{} type mismatch: expected {:?}, got {:?}",
-                            arg_num_display, expected_type, arg_type
+                            "built-in {description} needs a receiver: \
+                             call it as {fn_name}(self: value, ...)"
                         ),
-                        arg.value.span(),
-                    ));
-                }
-            }
-        }
-
-        Ok(func.return_type.clone())
-    } else {
-        Err(CompileError::name(
-            &format!("Undefined function: {fn_name}"),
-            span,
-        ))
-    }
-}
-
-/// A method call: `receiver.name(args)`. Dispatches to a built-in when the
-/// receiver's type has one by that name, otherwise to a user-defined method
-/// whose implicit `self` parameter must match the receiver.
-pub(crate) fn method_call(
-    receiver: &Expr,
-    method_name: &str,
-    fn_index: &(usize, usize),
-    args: &[KeywordArg],
-    span: Span,
-    symbols: &SymbolTable,
-    scope: usize,
-) -> Result<DataType, CompileError> {
-    if DEBUG {
-        println!("DEBUG: typecheck MethodCall - receiver: {:?}", receiver);
-    }
-    // Type check the receiver
-    let receiver_type = typecheck(receiver, symbols, scope)?;
-    if DEBUG {
-        println!(
-            "DEBUG: typecheck MethodCall - receiver_type: {:?}",
-            receiver_type
-        );
-    }
-
-    // Resolve TypeRef for type checking (keep original for error messages)
-    let resolved_receiver_type = if matches!(&receiver_type, DataType::TypeRef(_)) {
-        resolve_type(&receiver_type, symbols, scope)?
-    } else {
-        receiver_type.clone()
-    };
-
-    // Check if it's a built-in method
-    let type_name = match &resolved_receiver_type {
-        DataType::Str => "Str",
-        DataType::List { .. } => "List",
-        DataType::Map { .. } => "Map",
-        DataType::Int => "Int",
-        DataType::Flt => "Flt",
-        DataType::Bool => "Bool",
-        DataType::Range => "Range",
-        _ => "",
-    };
-    let builtin_opt = if !type_name.is_empty() {
-        crate::syntax::BuiltinMethod::from_name(type_name, method_name)
-    } else {
-        None
-    };
-
-    if let Some(builtin) = builtin_opt {
-        use crate::syntax::BuiltinMethod;
-        // Type check built-in methods and return their result type
-        match builtin {
-            // String methods returning Str
-            BuiltinMethod::StrUpper | BuiltinMethod::StrLower | BuiltinMethod::StrTrim => {
-                Ok(DataType::Str)
-            }
-            BuiltinMethod::StrSubstring | BuiltinMethod::StrReplace => Ok(DataType::Str),
-            // String methods returning Bool
-            BuiltinMethod::StrContains
-            | BuiltinMethod::StrStartsWith
-            | BuiltinMethod::StrEndsWith
-            | BuiltinMethod::StrIsEmpty => Ok(DataType::Bool),
-            // String split returns List of Str
-            BuiltinMethod::StrSplit => Ok(DataType::List {
-                element_type: Box::new(DataType::Str),
-            }),
-            // List first/last return element type
-            BuiltinMethod::ListFirst | BuiltinMethod::ListLast => match resolved_receiver_type {
-                DataType::List { element_type } => Ok(*element_type),
-                _ => Err(CompileError::typecheck(
-                    &format!(
-                        "{} can only be called on List, got {:?}",
-                        method_name, receiver_type
-                    ),
-                    receiver.span(),
-                )),
-            },
-            // List methods returning Bool
-            BuiltinMethod::ListContains | BuiltinMethod::ListIsEmpty => Ok(DataType::Bool),
-            // List slice/reverse return same list type
-            BuiltinMethod::ListSlice | BuiltinMethod::ListReverse => Ok(resolved_receiver_type),
-            // List join returns Str
-            BuiltinMethod::ListJoin => Ok(DataType::Str),
-            // Map keys returns List of key_type
-            BuiltinMethod::MapKeys => match resolved_receiver_type {
-                DataType::Map { key_type, .. } => Ok(DataType::List {
-                    element_type: key_type,
-                }),
-                _ => Ok(DataType::Unsolved),
-            },
-            // Map values returns List of value_type
-            BuiltinMethod::MapValues => match resolved_receiver_type {
-                DataType::Map { value_type, .. } => Ok(DataType::List {
-                    element_type: value_type,
-                }),
-                _ => Ok(DataType::Unsolved),
-            },
-            // Map methods returning Bool
-            BuiltinMethod::MapContainsKey | BuiltinMethod::MapIsEmpty => Ok(DataType::Bool),
-        }
-    } else if let Some(fn_expr) = symbols.get_symbol_value(fn_index) {
-        // Extract the function from either DefineFunction or Lambda
-        let func = match fn_expr {
-            Expr::DefineFunction { value, .. } => match value.as_ref() {
-                Expr::Lambda { value: f, .. } => f,
-                _ => {
-                    return Err(CompileError::typecheck(
-                        &format!("{method_name} is not a method"),
                         span,
-                    ))
-                }
-            },
-            Expr::Lambda { value: f, .. } => f,
-            _ => {
-                return Err(CompileError::typecheck(
-                    &format!("{method_name} is not a method"),
-                    span,
-                ))
+                    ));
+                };
+                let receiver_span = args[position].value.span();
+                let receiver = self.resolve_head(&arg_types[position], scope, receiver_span)?;
+                self.instantiate_builtin(&signature, &receiver, scope, receiver_span)?
+            } else {
+                signature
+            };
+            self.bind_arguments(
+                &description,
+                &signature.params,
+                args,
+                &arg_types,
+                span,
+                scope,
+            )?;
+            return Ok(signature.return_type);
+        }
+
+        // A variable holding a function value.
+        self.check_capture(&callee, fn_name, span)?;
+        let var_type = self.symbol_type(&callee, fn_name, span)?;
+        match self.resolve(&var_type, scope, span)? {
+            DataType::Fn {
+                params,
+                return_type,
+            } => {
+                self.bind_positional(fn_name, &var_type, &params, args, &arg_types, span, scope)?;
+                Ok(*return_type)
             }
-        };
+            _ => Err(CompileError::typecheck(
+                &format!("'{fn_name}' is not a function; it has type {var_type}"),
+                span,
+            )),
+        }
+    }
 
-        // For methods, first param is implicit self
-        // Check that we have the right number of explicit args (params - 1 for self)
-        let expected_arg_count = if func.receiver_type.is_some() {
-            func.params.len().saturating_sub(1)
+    /// `receiver.name(args)` — the method is looked up in the receiver type's
+    /// namespaces (alias first, then the underlying built-in type); the
+    /// explicit arguments bind to the parameters after `self`.
+    pub(crate) fn method_call(
+        &mut self,
+        receiver: &mut Expr,
+        method_name: &str,
+        fn_index: &mut (usize, usize),
+        args: &mut [KeywordArg],
+        span: Span,
+        scope: usize,
+    ) -> Result<DataType, CompileError> {
+        let receiver_type = self.check(receiver, scope)?;
+        let arg_types = self.check_args(args, scope)?;
+
+        if self.is_resolving() {
+            *fn_index = self.find_method(&receiver_type, method_name, scope, span)?;
+        }
+
+        let signature = self.signature_at(fn_index, method_name, span)?;
+        let signature = if signature.builtin.is_some() {
+            let head = self.resolve_head(&receiver_type, scope, receiver.span())?;
+            self.instantiate_builtin(&signature, &head, scope, receiver.span())?
         } else {
-            func.params.len()
+            signature
+        };
+        self.bind_arguments(
+            &format!("method '{method_name}'"),
+            signature.explicit_params(),
+            args,
+            &arg_types,
+            span,
+            scope,
+        )?;
+        Ok(signature.return_type)
+    }
+
+    /// A lambda: its parameters become symbols of a new scope, its body is
+    /// checked there under the closure rule, and the body's type must match
+    /// the declared return type exactly. Its type is `Fn(params): return`.
+    ///
+    /// `signature_checked` is set by `define_function`, which validates the
+    /// signature before declaring the function so recursive calls see it.
+    pub(crate) fn lambda(
+        &mut self,
+        func: &mut Function,
+        environment: &mut usize,
+        span: Span,
+        scope: usize,
+        signature_checked: bool,
+    ) -> Result<DataType, CompileError> {
+        if self.is_resolving() && !signature_checked {
+            self.check_signature(func, scope, span)?;
+        }
+
+        let env = match self.symbols_mut() {
+            Some(symbols) => {
+                let env = symbols.create_scope(Some(scope));
+                *environment = env;
+                env
+            }
+            None => *environment,
         };
 
-        if args.len() != expected_arg_count {
-            return Err(CompileError::typecheck(
-                &format!(
-                    "Method {} expects {} arguments, got {}",
-                    method_name,
-                    expected_arg_count,
-                    args.len()
-                ),
+        if let Some(symbols) = self.symbols_mut() {
+            for param in &mut func.params {
+                // Parameters are immutable unless declared `cpy`.
+                let symbol = Expr::Let {
+                    var_name: param.name.clone(),
+                    data_type: param.data_type.clone(),
+                    value: Box::new(Expr::Unit),
+                    index: (0, 0),
+                    mutable: param.copy,
+                    span: param.span,
+                };
+                let slot = symbols
+                    .add_symbol(&param.name, symbol, env)
+                    .map_err(|e| e.or_span(param.span))?;
+                param.index = (env, slot);
+            }
+        }
+
+        let body_type = self.in_lambda(env, &mut func.body)?;
+        self.compatible(
+            &func.return_type,
+            &body_type,
+            scope,
+            result_span(&func.body),
+            "function body type does not match the declared return type",
+        )?;
+        Ok(function_type(func))
+    }
+
+    /// `function f(...): T { ... }` — declares `f` (before its body is
+    /// checked, so it can call itself), then checks the body as a lambda.
+    /// The definition has no value.
+    pub(crate) fn define_function(
+        &mut self,
+        fn_name: &str,
+        index: &mut (usize, usize),
+        value: &mut Expr,
+        span: Span,
+        scope: usize,
+    ) -> Result<DataType, CompileError> {
+        let Expr::Lambda {
+            value: func,
+            environment,
+            span: lambda_span,
+        } = &mut *value
+        else {
+            return Err(CompileError::internal(
+                &format!("function '{fn_name}' has no lambda body"),
                 span,
             ));
+        };
+        let lambda_span = *lambda_span;
+
+        if !self.is_resolving() {
+            self.lambda(func, environment, lambda_span, scope, true)?;
+            return Ok(DataType::Unit);
         }
 
-        // Check receiver type matches self parameter
-        if func.receiver_type.is_some() && !func.params.is_empty() {
-            let self_param_type = &func.params[0].data_type;
-
-            // Resolve both types for comparison
-            let resolved_self_type = if matches!(self_param_type, DataType::TypeRef(_)) {
-                resolve_type(self_param_type, symbols, scope)?
-            } else {
-                self_param_type.clone()
-            };
-
-            if !types_compatible(&resolved_self_type, &resolved_receiver_type) {
-                return Err(CompileError::typecheck(
-                    &format!(
-                        "Method receiver type mismatch: expected {:?}, got {:?}",
-                        self_param_type, receiver_type
-                    ),
-                    receiver.span(),
-                ));
-            }
+        let signature = self.check_signature(func, scope, span);
+        *index = self.declare_function(fn_name, value, scope, span)?;
+        if let Err(err) = signature {
+            self.poison(*index);
+            return Err(err);
         }
 
-        // Check explicit argument types (skip first param which is self)
-        let param_offset = if func.receiver_type.is_some() { 1 } else { 0 };
-        for (i, arg) in args.iter().enumerate() {
-            let arg_type = typecheck(&arg.value, symbols, scope)?;
-            let expected_type = &func.params[i + param_offset].data_type;
-
-            // Resolve TypeRefs for comparison
-            let resolved_expected = if matches!(expected_type, DataType::TypeRef(_)) {
-                resolve_type(expected_type, symbols, scope)?
-            } else {
-                expected_type.clone()
-            };
-            let resolved_arg = if matches!(&arg_type, DataType::TypeRef(_)) {
-                resolve_type(&arg_type, symbols, scope)?
-            } else {
-                arg_type.clone()
-            };
-
-            if !matches!(expected_type, DataType::Unsolved)
-                && !types_compatible(&resolved_expected, &resolved_arg)
-            {
-                return Err(CompileError::typecheck(
-                    &format!(
-                        "Argument {} type mismatch: expected {:?}, got {:?}",
-                        i + 1,
-                        expected_type,
-                        arg_type
-                    ),
-                    arg.value.span(),
-                ));
-            }
+        let Expr::Lambda {
+            value: func,
+            environment,
+            ..
+        } = &mut *value
+        else {
+            unreachable!("checked above");
+        };
+        let checked = self.lambda(func, environment, lambda_span, scope, true);
+        // Store the resolved lambda (scope, parameter indices, inner types)
+        // as the function's compile-time value for the backends.
+        if let Some(symbols) = self.symbols_mut() {
+            symbols.update_compiletime_symbol_value(value.clone(), index);
         }
-
-        Ok(func.return_type.clone())
-    } else {
-        Err(CompileError::name(
-            &format!("Unknown method: {method_name}"),
-            span,
-        ))
+        checked?;
+        Ok(DataType::Unit)
     }
 }
 
-/// A lambda used as a value — its type is `Fn(paramTypes...): returnType`.
-/// The body is checked against the declared return type.
-pub(crate) fn lambda(
-    func: &crate::syntax::Function,
-    symbols: &SymbolTable,
-    scope: usize,
-) -> Result<DataType, CompileError> {
-    // Type check the body in a new scope
-    let body_type = typecheck(&func.body, symbols, scope)?;
-
-    // Check return type matches if specified (resolve type aliases for comparison)
-    if !matches!(func.return_type, DataType::Unsolved)
-        && !types_compatible_with_resolution(&func.return_type, &body_type, symbols, scope)?
-    {
-        return Err(CompileError::typecheck(
-            &format!(
-                "Function body returns {body_type:?} but return type is {:?}",
-                func.return_type
-            ),
-            result_span(&func.body),
-        ));
+impl Signature {
+    /// The parameters a caller supplies explicitly: all of them, or all but
+    /// `self` for a method called with dot syntax.
+    pub(crate) fn explicit_params(&self) -> &[Param] {
+        if self.is_method {
+            &self.params[1..]
+        } else {
+            &self.params
+        }
     }
-
-    // A Lambda *expression* (used as a value, e.g. passed as an
-    // argument) has type `Fn(paramTypes...): returnType`.
-    Ok(DataType::Fn {
-        params: func.params.iter().map(|p| p.data_type.clone()).collect(),
-        return_type: Box::new(func.return_type.clone()),
-    })
-}
-
-/// Where a "wrong return type" error points: the expression whose value the
-/// body yields — the last expression of a block — rather than the whole body.
-fn result_span(body: &Expr) -> Span {
-    match body {
-        Expr::Block { body: stmts, .. } => match stmts.last() {
-            Some(last) => result_span(last),
-            None => body.span(),
-        },
-        _ => body.span(),
-    }
-}
-
-/// `function f(...) { ... }` — checks the body; the definition itself has no
-/// value.
-pub(crate) fn define_function(
-    value: &Expr,
-    symbols: &SymbolTable,
-    scope: usize,
-) -> Result<DataType, CompileError> {
-    typecheck(value, symbols, scope)?;
-    Ok(DataType::Unsolved) // Function definitions don't return a value
 }

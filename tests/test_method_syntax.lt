@@ -1,11 +1,12 @@
-// Test method syntax with explicit self parameter (temporary approach)
+// Test method syntax: `self` is implicit in a method and is supplied by the
+// receiver of the call, never declared or passed explicitly.
 
-// Define a method on Str that takes explicit self
-function Str.double(self: Str): Str {
+// Define a method on Str
+function Str.double(): Str {
     self + self
 };
 
 // Call it using method syntax
 let message = 'Hello';
-let doubled = message.double(self: message);
+let doubled = message.double();
 output(doubled)  // Should output 'HelloHello'

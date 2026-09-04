@@ -53,37 +53,11 @@ impl Error for RuntimeError {
 pub type InterpreterResult = Result<Expr, Box<dyn error::Error>>;
 
 impl Expr {
+    /// Semantic analysis: resolve every name to its symbol-table index and
+    /// type-check the tree, recording the checked types for the backends.
+    /// Returns every error found, in source order.
     pub fn prepare(&mut self, symbols: &mut SymbolTable) -> Result<(), Vec<CompileError>> {
-        let mut errors = Vec::new();
-
-        // Add built-in methods to the symbol table
-        if let Err(err) = symbols.add_builtins() {
-            errors.push(err);
-        }
-
-        // Analyze  parse tree to index symbols across scopes.
-        //
-        // If this fails we stop here rather than type checking anyway. Symbol
-        // resolution leaves unresolved nodes holding their default `index:
-        // (0, 0)`, which points at a *real* symbol (scope 0, symbol 0), so the
-        // type checker would go on to read an unrelated type and report a
-        // confidently wrong second error. One accurate error beats two.
-        if let Err(ref msg) = add_symbols(self, symbols, 0) {
-            errors.push(msg.clone());
-            return Err(errors);
-        }
-
-        // Type check the expression tree
-        let type_result = typecheck(self, symbols, 0);
-        if let Err(ref msg) = type_result {
-            errors.push(msg.clone());
-        }
-
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors)
-        }
+        analyze(self, symbols)
     }
 
     // Receives a "prepared" parse tree and symbol table.

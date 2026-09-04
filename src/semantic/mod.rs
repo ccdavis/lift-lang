@@ -1,32 +1,37 @@
-// Semantic Analysis Module
-// This module handles type checking, symbol table population, and semantic validation
+//! Semantic analysis: name resolution and type checking.
+//!
+//! [`analyze`] is the entry point. It walks the program once: every node is
+//! resolved (variables and functions bound to their symbol-table indices,
+//! scopes created, declarations registered) and typed in the same visit, so
+//! there is exactly one place a type is inferred — the [`typecheck::Checker`].
+//! The checked type of every variable and function is written back into the
+//! symbol table, and into the `Let`, `ListLiteral` and `MapLiteral` nodes, for
+//! the backends to read.
+//!
+//! The rules the analyser enforces are recorded in `docs/SEMANTICS.md`.
 
 use crate::symboltable::SymbolTable;
-use crate::syntax::{DataType, Span};
+use crate::syntax::{DataType, Operator, Span};
 
-// Export submodules
-pub mod symbol_processing;
-pub mod type_inference;
-pub mod typecheck;
-pub mod typecheck_collections;
-pub mod typecheck_control;
-pub mod typecheck_expr;
-pub mod typecheck_functions;
-pub mod typecheck_structs;
+pub(crate) mod symbol_processing;
+pub(crate) mod type_inference;
+pub(crate) mod typecheck;
+pub(crate) mod typecheck_collections;
+pub(crate) mod typecheck_control;
+pub(crate) mod typecheck_expr;
+pub(crate) mod typecheck_functions;
+pub(crate) mod typecheck_structs;
 
-// Re-export main public functions
-pub use symbol_processing::add_symbols;
+// The public surface: the analysis pass (used by `Expr::prepare`), the
+// read-only type query the backends use, and the error type.
 pub use type_inference::determine_type_with_symbols;
-pub use typecheck::typecheck;
-
-// Debug flag for semantic analysis
-pub const DEBUG: bool = false;
+pub use typecheck::analyze;
 
 // ============================================================================
 // Error Types
 // ============================================================================
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum CompileErrorType {
     Structure,
     Name,
@@ -51,31 +56,57 @@ pub struct CompileError {
     /// span (`Span::NONE`) means the location is unknown / synthesized.
     span: Span,
     msg: String,
+    /// A consequence of an error that has already been reported: a use of a
+    /// variable or type whose definition failed. Silent errors stop checking
+    /// of the statement they occur in but are never shown to the user.
+    silent: bool,
 }
 
 impl CompileError {
-    pub fn structure(msg: &str, span: impl Into<Span>) -> Self {
+    fn new(error_type: CompileErrorType, msg: &str, span: impl Into<Span>) -> Self {
         Self {
-            error_type: CompileErrorType::Structure,
+            error_type,
             span: span.into(),
             msg: msg.to_string(),
+            silent: false,
         }
+    }
+
+    pub fn structure(msg: &str, span: impl Into<Span>) -> Self {
+        Self::new(CompileErrorType::Structure, msg, span)
     }
 
     pub fn name(msg: &str, span: impl Into<Span>) -> Self {
-        Self {
-            error_type: CompileErrorType::Name,
-            span: span.into(),
-            msg: msg.to_string(),
-        }
+        Self::new(CompileErrorType::Name, msg, span)
     }
 
     pub fn typecheck(msg: &str, span: impl Into<Span>) -> Self {
+        Self::new(CompileErrorType::TypeCheck, msg, span)
+    }
+
+    /// An inconsistency in the analyser itself (for example a type left
+    /// unresolved after a successful check). Reported like a type error so it
+    /// cannot reach a backend.
+    pub(crate) fn internal(msg: &str, span: impl Into<Span>) -> Self {
+        Self::new(
+            CompileErrorType::TypeCheck,
+            &format!("internal error: {msg}"),
+            span,
+        )
+    }
+
+    /// See the `silent` field: an error caused by one already reported.
+    pub(crate) fn silent() -> Self {
         Self {
             error_type: CompileErrorType::TypeCheck,
-            span: span.into(),
-            msg: msg.to_string(),
+            span: Span::NONE,
+            msg: String::new(),
+            silent: true,
         }
+    }
+
+    pub(crate) fn is_silent(&self) -> bool {
+        self.silent
     }
 
     /// Source byte range of the error, for mapping to editor positions.
@@ -158,81 +189,139 @@ impl std::fmt::Display for CompileError {
 impl std::error::Error for CompileError {}
 
 // ============================================================================
-// Type Resolution Helpers
+// Type resolution
 // ============================================================================
 
-/// Helper: Resolve TypeRef to underlying type (internal use only)
-pub(crate) fn resolve_type_alias(data_type: &DataType, symbols: &SymbolTable) -> DataType {
-    let mut resolved = data_type.clone();
-    let mut visited = std::collections::HashSet::new();
-
-    while let DataType::TypeRef(name) = &resolved {
-        // Prevent infinite loops
-        if !visited.insert(name.clone()) {
-            break;
-        }
-
-        // Look up the type using lookup_type
-        if let Some(underlying_type) = symbols.lookup_type(name, 0) {
-            resolved = underlying_type;
-        } else {
-            // Type not found, leave as TypeRef
-            break;
-        }
-    }
-
-    resolved
-}
-
-/// Resolve TypeRef to actual types (public API)
-pub fn resolve_type(
+/// Resolve every alias in `data_type`, as seen from `scope`, to the type it
+/// stands for. Aliases chain to any depth; a cycle is an error.
+///
+/// A reference to a struct resolves to the struct definition (structs are
+/// nominal, so that is as far as resolution goes). List, map and function
+/// types are resolved component-wise. Errors carry no span; the caller
+/// supplies the node's.
+pub(crate) fn resolve_type(
     data_type: &DataType,
     symbols: &SymbolTable,
     scope: usize,
 ) -> Result<DataType, CompileError> {
+    let mut trail = Vec::new();
+    resolve_with_trail(data_type, symbols, scope, &mut trail)
+}
+
+fn resolve_with_trail(
+    data_type: &DataType,
+    symbols: &SymbolTable,
+    scope: usize,
+    trail: &mut Vec<String>,
+) -> Result<DataType, CompileError> {
     match data_type {
-        DataType::TypeRef(name) => match symbols.lookup_type(name, scope) {
-            Some(resolved_type) => Ok(resolved_type),
-            None => Err(CompileError::name(
-                &format!("Unknown type: {}", name),
-                (0, 0),
-            )),
-        },
-        DataType::List { element_type } => {
-            let resolved_element = resolve_type(element_type, symbols, scope)?;
-            Ok(DataType::List {
-                element_type: Box::new(resolved_element),
-            })
+        DataType::TypeRef(name) => {
+            if let Some(first) = trail.iter().position(|n| n == name) {
+                let mut chain: Vec<&str> = trail[first..].iter().map(String::as_str).collect();
+                chain.push(name);
+                return Err(CompileError::typecheck(
+                    &format!("type alias cycle: {}", chain.join(" -> ")),
+                    Span::NONE,
+                ));
+            }
+            let Some((defining_scope, target)) = symbols.lookup_type_with_scope(name, scope) else {
+                return Err(CompileError::name(
+                    &format!("Unknown type: {name}"),
+                    Span::NONE,
+                ));
+            };
+            if matches!(target, DataType::Struct(_)) {
+                return Ok(target);
+            }
+            // The alias's own definition is read in the scope that defined it,
+            // not the scope of the use.
+            trail.push(name.clone());
+            let resolved = resolve_with_trail(&target, symbols, defining_scope, trail);
+            trail.pop();
+            resolved
         }
+        DataType::List { element_type } => Ok(DataType::List {
+            element_type: Box::new(resolve_with_trail(element_type, symbols, scope, trail)?),
+        }),
         DataType::Map {
             key_type,
             value_type,
-        } => {
-            let resolved_key = resolve_type(key_type, symbols, scope)?;
-            let resolved_value = resolve_type(value_type, symbols, scope)?;
-            Ok(DataType::Map {
-                key_type: Box::new(resolved_key),
-                value_type: Box::new(resolved_value),
-            })
-        }
-        // Built-in types and others pass through unchanged
+        } => Ok(DataType::Map {
+            key_type: Box::new(resolve_with_trail(key_type, symbols, scope, trail)?),
+            value_type: Box::new(resolve_with_trail(value_type, symbols, scope, trail)?),
+        }),
+        DataType::Fn {
+            params,
+            return_type,
+        } => Ok(DataType::Fn {
+            params: params
+                .iter()
+                .map(|p| resolve_with_trail(p, symbols, scope, trail))
+                .collect::<Result<Vec<_>, _>>()?,
+            return_type: Box::new(resolve_with_trail(return_type, symbols, scope, trail)?),
+        }),
         _ => Ok(data_type.clone()),
     }
 }
 
+/// Follow only the outermost alias of `data_type` to the primitive, collection,
+/// function or struct it names, leaving nested types (a list's element type, a
+/// map's key and value types) as written. This is what a built-in method
+/// signature is instantiated from: `first()` on a `List of Name` returns
+/// `Name`, not the type `Name` stands for, so `Name`'s methods stay callable
+/// on the result.
+pub(crate) fn resolve_head(
+    data_type: &DataType,
+    symbols: &SymbolTable,
+    scope: usize,
+) -> Result<DataType, CompileError> {
+    let mut current = data_type.clone();
+    let mut lookup_scope = scope;
+    let mut trail: Vec<String> = Vec::new();
+    while let DataType::TypeRef(name) = &current {
+        if trail.contains(name) {
+            trail.push(name.clone());
+            return Err(CompileError::typecheck(
+                &format!("type alias cycle: {}", trail.join(" -> ")),
+                Span::NONE,
+            ));
+        }
+        let Some((defining_scope, target)) = symbols.lookup_type_with_scope(name, lookup_scope)
+        else {
+            return Err(CompileError::name(
+                &format!("Unknown type: {name}"),
+                Span::NONE,
+            ));
+        };
+        if matches!(target, DataType::Struct(_)) {
+            return Ok(target);
+        }
+        trail.push(name.clone());
+        current = target;
+        lookup_scope = defining_scope;
+    }
+    Ok(current)
+}
+
 // ============================================================================
-// Type Compatibility Helpers
+// Type compatibility
 // ============================================================================
 
-/// Helper function to check if two types are compatible
-pub(crate) fn types_compatible(t1: &DataType, t2: &DataType) -> bool {
-    match (t1, t2) {
-        (DataType::Unsolved, _) | (_, DataType::Unsolved) => true,
-        (DataType::Int, DataType::Int) => true,
-        (DataType::Flt, DataType::Flt) => true,
-        (DataType::Str, DataType::Str) => true,
-        (DataType::Bool, DataType::Bool) => true,
-        (DataType::Int, DataType::Flt) | (DataType::Flt, DataType::Int) => true, // Numeric compatibility
+/// Whether a value of (resolved) type `actual` may be used where `expected` is
+/// required. Both sides must already be resolved (see [`resolve_type`]).
+///
+/// Types are compared structurally, except structs, which are nominal: two
+/// struct types are the same only if they have the same name. `Int` and `Flt`
+/// are distinct — they mix only inside arithmetic and comparison operators.
+/// `Unsolved` is compatible with nothing.
+pub(crate) fn types_compatible(expected: &DataType, actual: &DataType) -> bool {
+    match (expected, actual) {
+        (DataType::Int, DataType::Int)
+        | (DataType::Flt, DataType::Flt)
+        | (DataType::Str, DataType::Str)
+        | (DataType::Bool, DataType::Bool)
+        | (DataType::Range, DataType::Range)
+        | (DataType::Unit, DataType::Unit) => true,
         (DataType::List { element_type: e1 }, DataType::List { element_type: e2 }) => {
             types_compatible(e1, e2)
         }
@@ -246,29 +335,12 @@ pub(crate) fn types_compatible(t1: &DataType, t2: &DataType) -> bool {
                 value_type: v2,
             },
         ) => types_compatible(k1, k2) && types_compatible(v1, v2),
-        (DataType::Range, DataType::Range) => {
-            // For now, all ranges are compatible with each other
-            // In the future we might want to check the bounds
-            true
-        }
-        // Struct compatibility - check field names and types match
-        (DataType::Struct(d1), DataType::Struct(d2)) => {
-            if d1.fields.len() != d2.fields.len() {
-                return false;
-            }
-            // Check that all field names and types match (order matters)
-            d1.fields.iter().zip(d2.fields.iter()).all(|(p1, p2)| {
-                p1.name == p2.name && types_compatible(&p1.data_type, &p2.data_type)
-            })
-        }
-        // TypeRef compatibility - same name means compatible
-        (DataType::TypeRef(name1), DataType::TypeRef(name2)) => name1 == name2,
-        // TypeRef ↔ Struct compatibility - a TypeRef matching a Struct's name
+        (DataType::Struct(d1), DataType::Struct(d2)) => d1.name == d2.name,
+        // An unresolved reference can only be a struct name (aliases resolve
+        // away); compare it by name too.
+        (DataType::TypeRef(n1), DataType::TypeRef(n2)) => n1 == n2,
         (DataType::TypeRef(name), DataType::Struct(def))
         | (DataType::Struct(def), DataType::TypeRef(name)) => *name == def.name,
-        // Unit only matches Unit.
-        (DataType::Unit, DataType::Unit) => true,
-        // Function-type compatibility: same arity, compatible param/return types.
         (
             DataType::Fn {
                 params: p1,
@@ -290,49 +362,116 @@ pub(crate) fn types_compatible(t1: &DataType, t2: &DataType) -> bool {
     }
 }
 
-/// Like [`types_compatible`], but resolves `TypeRef` aliases — including ones
-/// nested inside list and map types — before comparing.
-///
-/// Use this when either side may be a user-defined type alias; use the plain
-/// `types_compatible` when both sides are already resolved.
-pub(crate) fn types_compatible_with_resolution(
-    t1: &DataType,
-    t2: &DataType,
+/// Resolve both types and require `actual` to be usable as `expected`;
+/// otherwise report `"{context}: expected E, got A"` at `span`, naming the
+/// types as written (aliases by name).
+pub(crate) fn check_compatible(
+    expected: &DataType,
+    actual: &DataType,
     symbols: &SymbolTable,
     scope: usize,
-) -> Result<bool, CompileError> {
-    // Resolve TypeRefs first
-    let resolved_t1 = if matches!(t1, DataType::TypeRef(_)) {
-        resolve_type(t1, symbols, scope)?
+    span: Span,
+    context: &str,
+) -> Result<(), CompileError> {
+    let resolved_expected = resolve_type(expected, symbols, scope).map_err(|e| e.or_span(span))?;
+    let resolved_actual = resolve_type(actual, symbols, scope).map_err(|e| e.or_span(span))?;
+    if types_compatible(&resolved_expected, &resolved_actual) {
+        Ok(())
     } else {
-        t1.clone()
-    };
+        Err(CompileError::typecheck(
+            &format!("{context}: expected {expected}, got {actual}"),
+            span,
+        ))
+    }
+}
 
-    let resolved_t2 = if matches!(t2, DataType::TypeRef(_)) {
-        resolve_type(t2, symbols, scope)?
-    } else {
-        t2.clone()
-    };
+// ============================================================================
+// Method namespaces
+// ============================================================================
 
-    // For complex types, recursively resolve nested TypeRefs
-    match (&resolved_t1, &resolved_t2) {
-        (DataType::List { element_type: e1 }, DataType::List { element_type: e2 }) => {
-            types_compatible_with_resolution(e1, e2, symbols, scope)
+/// The names a value of `data_type` looks its methods up under, most specific
+/// first: an alias by its name, then each alias it chains through, then the
+/// built-in namespace of the underlying type (`Str`, `List`, `Map`, ...). A
+/// struct has just its own name. Method `m` on a value of type `T` is
+/// `"{namespace}.m"` for the first namespace that defines it.
+///
+/// Types without methods (`Unit`, functions) yield an empty list.
+pub(crate) fn method_namespace(
+    data_type: &DataType,
+    symbols: &SymbolTable,
+    scope: usize,
+) -> Result<Vec<String>, CompileError> {
+    let mut names = Vec::new();
+    let mut current = data_type.clone();
+    let mut lookup_scope = scope;
+    loop {
+        match current {
+            DataType::TypeRef(name) => {
+                if names.contains(&name) {
+                    return Err(CompileError::typecheck(
+                        &format!("type alias cycle: {} -> {name}", names.join(" -> ")),
+                        Span::NONE,
+                    ));
+                }
+                let Some((defining_scope, target)) =
+                    symbols.lookup_type_with_scope(&name, lookup_scope)
+                else {
+                    return Err(CompileError::name(
+                        &format!("Unknown type: {name}"),
+                        Span::NONE,
+                    ));
+                };
+                names.push(name);
+                if matches!(target, DataType::Struct(_)) {
+                    return Ok(names);
+                }
+                current = target;
+                lookup_scope = defining_scope;
+            }
+            DataType::Struct(def) => {
+                names.push(def.name.clone());
+                return Ok(names);
+            }
+            _ => {
+                if let Some(builtin) = builtin_namespace(&current) {
+                    names.push(builtin.to_string());
+                }
+                return Ok(names);
+            }
         }
-        (
-            DataType::Map {
-                key_type: k1,
-                value_type: v1,
-            },
-            DataType::Map {
-                key_type: k2,
-                value_type: v2,
-            },
-        ) => {
-            let keys_match = types_compatible_with_resolution(k1, k2, symbols, scope)?;
-            let values_match = types_compatible_with_resolution(v1, v2, symbols, scope)?;
-            Ok(keys_match && values_match)
-        }
-        _ => Ok(types_compatible(&resolved_t1, &resolved_t2)),
+    }
+}
+
+/// The built-in method namespace of a primitive or collection type.
+pub(crate) fn builtin_namespace(data_type: &DataType) -> Option<&'static str> {
+    match data_type {
+        DataType::Str => Some("Str"),
+        DataType::Int => Some("Int"),
+        DataType::Flt => Some("Flt"),
+        DataType::Bool => Some("Bool"),
+        DataType::List { .. } => Some("List"),
+        DataType::Map { .. } => Some("Map"),
+        DataType::Range => Some("Range"),
+        _ => None,
+    }
+}
+
+/// The source spelling of an operator, for messages.
+pub(crate) fn op_symbol(op: &Operator) -> &'static str {
+    match op {
+        Operator::Add => "+",
+        Operator::Sub => "-",
+        Operator::Mul => "*",
+        Operator::Div => "/",
+        Operator::Gt => ">",
+        Operator::Lt => "<",
+        Operator::Gte => ">=",
+        Operator::Lte => "<=",
+        Operator::Eq => "=",
+        Operator::Neq => "<>",
+        Operator::And => "and",
+        Operator::Or => "or",
+        Operator::Not => "not",
+        Operator::Range => "..",
     }
 }
