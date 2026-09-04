@@ -1675,11 +1675,7 @@ mod tests {
                 Expr::Let {
                     var_name: "r".to_string(),
                     index: (0, 0),
-                    data_type: DataType::Range(Box::new(Expr::Range {
-                        start: LiteralData::Int(0),
-                        end: LiteralData::Int(0),
-                        span: Span::NONE,
-                    })),
+                    data_type: DataType::Range,
                     value: Box::new(Expr::BinaryExpr {
                         left: Box::new(Expr::Variable {
                             name: "start".to_string(),
@@ -1794,7 +1790,6 @@ mod tests {
                                 Param {
                                     name: "x".to_string(),
                                     data_type: DataType::Int,
-                                    default: None,
                                     index: (0, 0),
                                     copy: false,
                                     span: Span::NONE,
@@ -1802,7 +1797,6 @@ mod tests {
                                 Param {
                                     name: "y".to_string(),
                                     data_type: DataType::Int,
-                                    default: None,
                                     index: (0, 0),
                                     copy: false,
                                     span: Span::NONE,
@@ -1889,7 +1883,6 @@ mod tests {
                             params: vec![Param {
                                 name: "n".to_string(),
                                 data_type: DataType::Int,
-                                default: None,
                                 index: (0, 0),
                                 copy: false,
                                 span: Span::NONE,

@@ -284,7 +284,6 @@ impl SymbolTable {
         let self_param = Param {
             name: "self".to_string(),
             data_type: receiver_type.clone(),
-            default: None,
             index: (0, 0),
             copy: false,
             span: Span::NONE,
@@ -296,7 +295,6 @@ impl SymbolTable {
             all_params.push(Param {
                 name: param_name.to_string(),
                 data_type: param_type,
-                default: None,
                 index: (0, 0),
                 copy: false,
                 span: Span::NONE,

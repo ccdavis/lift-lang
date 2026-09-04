@@ -147,10 +147,6 @@ pub fn typecheck(
 
         Expr::Output { data, .. } => typecheck_expr::output(data, symbols, scope),
 
-        Expr::Return { expr, .. } => typecheck_control::return_expr(expr, symbols, scope),
-
-        Expr::Match { .. } => typecheck_control::match_expr(),
-
         Expr::Unit => Ok(DataType::Unsolved), // Unit type could be a specific type in the future
 
         Expr::Len { expr, .. } => typecheck_expr::len(expr, symbols, scope),

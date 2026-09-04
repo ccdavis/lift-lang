@@ -13,9 +13,7 @@ pub fn is_heap_type(data_type: &DataType) -> bool {
         DataType::Str
             | DataType::List { .. }
             | DataType::Map { .. }
-            | DataType::Range { .. }
-            | DataType::Set(_)
-            | DataType::Enum(_)
+            | DataType::Range
             | DataType::Struct(_)
             | DataType::Fn { .. }
     )

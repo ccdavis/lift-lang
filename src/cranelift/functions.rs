@@ -1251,7 +1251,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             DataType::Int => "Int",
             DataType::Flt => "Flt",
             DataType::Bool => "Bool",
-            DataType::Range(_) => "Range",
+            DataType::Range => "Range",
             DataType::TypeRef(name) => name.as_str(),
             DataType::Struct(def) => def.name.as_str(),
             _ => return Err(format!("No methods for type: {:?}", receiver_type)),

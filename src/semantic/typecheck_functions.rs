@@ -187,7 +187,7 @@ pub(crate) fn method_call(
         DataType::Int => "Int",
         DataType::Flt => "Flt",
         DataType::Bool => "Bool",
-        DataType::Range(_) => "Range",
+        DataType::Range => "Range",
         _ => "",
     };
     let builtin_opt = if !type_name.is_empty() {

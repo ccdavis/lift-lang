@@ -4,8 +4,6 @@
 type Age = Int;
 type Name = Str;
 
-// Type with range
-type Score = 0 to 100;
 
 // List type alias
 type Names = List of Str;

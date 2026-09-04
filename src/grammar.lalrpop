@@ -1,7 +1,11 @@
-use crate::syntax::{Operator,DataType,Param,KeywordArg,Expr, Function, LiteralData, KeyData, StructDef, Span};
+use crate::syntax::{Operator,DataType,Param,KeywordArg,Expr, Function, LiteralData, KeyData, StructDef, Span, ParseUserError};
 use lalrpop_util::ParseError;
 
 grammar;
+
+extern {
+    type Error = ParseUserError;
+}
 
 // Skip whitespace and comments
 match {
@@ -36,11 +40,11 @@ pub ProgramPartExpr: Expr = {
 
 
 ExprOutput: Expr =  {
-    <l:@L> "output(" <o:CommaSeparated<ProgramPartExpr>> ")" <r:@R> => Expr::Output { data: o, span: Span(l, r) },
+    <l:@L> "output" "(" <o:CommaSeparated<ProgramPartExpr>> ")" <r:@R> => Expr::Output { data: o, span: Span(l, r) },
 }
 
 ExprLen: Expr = {
-    <l:@L> "len(" <e:ProgramPartExpr> ")" <r:@R> => Expr::Len { expr: Box::new(e), span: Span(l, r) },
+    <l:@L> "len" "(" <e:ProgramPartExpr> ")" <r:@R> => Expr::Len { expr: Box::new(e), span: Span(l, r) },
 }
 
 ExprBlock: Expr = {
@@ -49,12 +53,6 @@ ExprBlock: Expr = {
 
 ExprType: Expr = {
     <l:@L> "type" <i:ident> "="  <d:DataType> <r:@R> => Expr::DefineType {type_name: i,definition: d,index: (0,0), span: Span(l, r)},
-    <l:@L> "type" <i:ident> "=" <rl:@L> <n:int> "to"  <m:int> <rr:@R> <r:@R> =>  Expr::DefineType {type_name: i,index: (0,0), definition: DataType::Range(Box::new(Expr::Range { start: n.into(), end: m.into(), span: Span(rl, rr) })), span: Span(l, r)},
-    <l:@L> "type" <i:ident> "=" <rl:@L> <n:str> "to"  <m:str> <rr:@R> <r:@R> =>  Expr::DefineType {type_name: i,index: (0,0), definition: DataType::Range(Box::new(Expr::Range { start: n.into(), end: m.into(), span: Span(rl, rr) })), span: Span(l, r)},
-    <l:@L> "type" <i:ident> "="  "List" "of" <d:DataType> <r:@R> => Expr::DefineType {type_name: i,definition: DataType::List {element_type: Box::new(d)},index: (0,0), span: Span(l, r)},
-    <l:@L> "type" <i:ident> "=" "Map" "of" <k:DataType> "to" <v:DataType> <r:@R> => Expr::DefineType {type_name: i,definition: DataType::Map {key_type: Box::new(k), value_type: Box::new(v)},index: (0,0), span: Span(l, r)},
-    <l:@L> "type" <i:ident> "=" "Set" "of" <d:DataType> <r:@R> => Expr::DefineType { type_name: i, definition: DataType::Set(Box::new(d)), index: (0,0), span: Span(l, r)},
-    <l:@L> "type" <i:ident> "=" "(" <e:CommaSeparated<ident>> ")" <r:@R> => Expr::DefineType {type_name: i, definition: DataType::Enum(e), index: (0,0), span: Span(l, r)},
     <l:@L> "type" <i:ident> "=" "struct"  "(" <m:CommaSeparated<Param>> ")" <r:@R> =>Expr::DefineType{type_name: i.clone(),definition: DataType::Struct(Box::new(StructDef{name: i, fields: m})), index: (0,0), span: Span(l, r)},
 };
 
@@ -254,19 +252,21 @@ KeywordArg: KeywordArg = {
 }
 
 MapPair: (KeyData, Expr) = {
-    <k:LiteralData> ":" <v:ProgramPartExpr> =>? {
+    <l:@L> <k:LiteralData> <r:@R> ":" <v:ProgramPartExpr> =>? {
         match k {
             LiteralData::Int(i) => Ok((KeyData::Int(i), v)),
             LiteralData::Str(s) => Ok((KeyData::Str(s), v)),
             LiteralData::Bool(b) => Ok((KeyData::Bool(b), v)),
-            LiteralData::Flt(_) => Err(ParseError::User { error: "Float keys are not supported in maps" }),
+            LiteralData::Flt(_) => Err(ParseError::User {
+                error: ParseUserError { span: Span(l, r), message: "map keys must be Int, Str or Bool, not Flt" },
+            }),
         }
     },
 }
 
 Param:  Param = {
-    <l:@L> <p:ident> ":" <t:DataType> <r:@R> => Param { name: p.to_string(), data_type: t, default: None, index: (0,0), copy: false, span: Span(l, r)},
-    <l:@L> "cpy" <p:ident> ":" <t:DataType> <r:@R> => Param { name: p.to_string(), data_type: t, default: None, index: (0,0), copy: true, span: Span(l, r)},
+    <l:@L> <p:ident> ":" <t:DataType> <r:@R> => Param { name: p.to_string(), data_type: t, index: (0,0), copy: false, span: Span(l, r)},
+    <l:@L> "cpy" <p:ident> ":" <t:DataType> <r:@R> => Param { name: p.to_string(), data_type: t, index: (0,0), copy: true, span: Span(l, r)},
 }
 
 pub DataType : DataType = {
@@ -275,8 +275,9 @@ pub DataType : DataType = {
     "Str" => DataType::Str,
     "Bool" => DataType::Bool,
     "Unit" => DataType::Unit,
-    "List of" <e: DataType> => DataType::List { element_type: Box::new(e)},
-    "Map of" <k: DataType> "to" <v: DataType> => DataType::Map { key_type: Box::new(k), value_type: Box::new(v)},
+    "Range" => DataType::Range,
+    "List" "of" <e: DataType> => DataType::List { element_type: Box::new(e)},
+    "Map" "of" <k: DataType> "to" <v: DataType> => DataType::Map { key_type: Box::new(k), value_type: Box::new(v)},
     "Fn" "(" <params:CommaSeparated<DataType>> ")" ":" <ret:DataType> => DataType::Fn { params, return_type: Box::new(ret) },
     <i:ident> => DataType::TypeRef(i), // Custom type reference
 };
@@ -301,15 +302,21 @@ pub LiteralData: LiteralData = {
 };
 
 flt: f64 = {
-  <s:r"[0-9]+\.[0-9]+"> => s.parse().unwrap(),
+  <l:@L> <s:r"[0-9]+\.[0-9]+"> <r:@R> =>? s.parse().map_err(|_| ParseError::User {
+      error: ParseUserError { span: Span(l, r), message: "float literal is out of range" },
+  }),
 };
 
+// The quotes stay in the token for now; the string content, escapes and
+// storage without quotes are handled in the literal action (see `unescape`).
 str: String= {
   <i:r"'([^'])*'"> => i.to_string(),
 };
 
 int: i64 = {
-  <s:r"[0-9]+"> => s.parse().unwrap(),
+  <l:@L> <s:r"[0-9]+"> <r:@R> =>? s.parse().map_err(|_| ParseError::User {
+      error: ParseUserError { span: Span(l, r), message: "integer literal is out of range (Int is a signed 64-bit integer)" },
+  }),
 };
 
 bool: bool = {
@@ -318,7 +325,7 @@ bool: bool = {
 };
 
 ident: String = {
-  <i:r"[a-zA-Z][a-zA-Z0-9_-]*"> => i.to_string(),
+  <i:r"[a-zA-Z_][a-zA-Z0-9_]*"> => i.to_string(),
 };
 
 TypeName: String = {

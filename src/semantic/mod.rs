@@ -215,14 +215,6 @@ pub fn resolve_type(
                 value_type: Box::new(resolved_value),
             })
         }
-        DataType::Set(element_type) => {
-            let resolved_element = resolve_type(element_type, symbols, scope)?;
-            Ok(DataType::Set(Box::new(resolved_element)))
-        }
-        DataType::Optional(inner_type) => {
-            let resolved_inner = resolve_type(inner_type, symbols, scope)?;
-            Ok(DataType::Optional(Box::new(resolved_inner)))
-        }
         // Built-in types and others pass through unchanged
         _ => Ok(data_type.clone()),
     }
@@ -254,7 +246,7 @@ pub(crate) fn types_compatible(t1: &DataType, t2: &DataType) -> bool {
                 value_type: v2,
             },
         ) => types_compatible(k1, k2) && types_compatible(v1, v2),
-        (DataType::Range(_), DataType::Range(_)) => {
+        (DataType::Range, DataType::Range) => {
             // For now, all ranges are compatible with each other
             // In the future we might want to check the bounds
             true

@@ -116,7 +116,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 | DataType::Str
                 | DataType::List { .. }
                 | DataType::Map { .. }
-                | DataType::Range(_)
+                | DataType::Range
                 | DataType::Struct(_) => {
                     // Already I64 (integers, booleans, and pointers)
                     field_val_raw
@@ -293,7 +293,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             | DataType::Str
             | DataType::List { .. }
             | DataType::Map { .. }
-            | DataType::Range(_)
+            | DataType::Range
             | DataType::Struct(_) => new_val_raw,
             _ => new_val_raw,
         };

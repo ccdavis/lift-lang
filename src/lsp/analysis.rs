@@ -13,6 +13,7 @@ use crate::lsp::completion::{self, CompletionSnapshot};
 use crate::lsp::conversions::{byte_to_position, span_to_range};
 use crate::semantic::CompileError;
 use crate::symboltable::SymbolTable;
+use crate::syntax::ParseUserError;
 
 /// Diagnostics for a document, plus the completion items its symbols imply.
 ///
@@ -98,10 +99,11 @@ fn compile_error_to_diagnostic(e: &CompileError, rope: &Rope) -> Diagnostic {
     }
 }
 
-/// Generic over the parser's token/error types so it works with whatever the
-/// LALRPOP built-in lexer produces. All variants carry byte offsets.
-fn parse_error_to_diagnostic<T: std::fmt::Display, E: std::fmt::Display>(
-    e: &ParseError<usize, T, E>,
+/// Generic over the parser's token type so it works with whatever the LALRPOP
+/// built-in lexer produces. Every variant carries byte offsets; errors raised
+/// from grammar actions (`User`) carry their own span.
+fn parse_error_to_diagnostic<T: std::fmt::Display>(
+    e: &ParseError<usize, T, ParseUserError>,
     rope: &Rope,
 ) -> Diagnostic {
     let (start, end, message) = match e {
@@ -122,7 +124,11 @@ fn parse_error_to_diagnostic<T: std::fmt::Display, E: std::fmt::Display>(
             format!("unexpected token `{tok}`{}", expected_suffix(expected)),
         ),
         ParseError::ExtraToken { token: (s, tok, e) } => (*s, *e, format!("extra token `{tok}`")),
-        ParseError::User { error } => (0, 0, format!("{error}")),
+        ParseError::User { error } => (
+            error.span.start(),
+            error.span.end(),
+            error.message.to_string(),
+        ),
     };
     Diagnostic {
         range: Range::new(byte_to_position(rope, start), byte_to_position(rope, end)),
@@ -295,11 +301,23 @@ mod tests {
     }
 
     /// A float map key used to panic inside the parser (and would have taken
-    /// the server down); it is a parse error now.
+    /// the server down); it is a parse error now, located on the key.
     #[test]
-    fn float_map_key_is_a_parse_error() {
-        let d = diags("let m = #{1.5: 'a'};\noutput(m)");
+    fn float_map_key_is_a_parse_error_on_the_key() {
+        let src = "let m = #{1.5: 'a'};\noutput(m)";
+        let d = diags(src);
         assert_eq!(d.len(), 1);
-        assert!(d[0].message.contains("Float keys"), "got: {}", d[0].message);
+        assert!(d[0].message.contains("not Flt"), "got: {}", d[0].message);
+        assert_eq!(covered(src, &d[0]), "1.5");
+    }
+
+    /// Literal overflow used to `unwrap` inside the parser.
+    #[test]
+    fn integer_literal_overflow_is_a_parse_error_on_the_literal() {
+        let src = "let x = 99999999999999999999;\noutput(x)";
+        let d = diags(src);
+        assert_eq!(d.len(), 1);
+        assert!(d[0].message.contains("out of range"), "got: {}", d[0].message);
+        assert_eq!(covered(src, &d[0]), "99999999999999999999");
     }
 }

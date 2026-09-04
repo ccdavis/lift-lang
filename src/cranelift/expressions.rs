@@ -802,7 +802,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
                 DataType::Flt => ("lift_output_float", false),
                 DataType::Bool => ("lift_output_bool", true), // Need to convert I64 to I8
                 DataType::Str => ("lift_output_str", false),
-                DataType::Range(_) => ("lift_output_range", false),
+                DataType::Range => ("lift_output_range", false),
                 DataType::List { .. } => ("lift_output_list", false),
                 DataType::Map { .. } => ("lift_output_map", false),
                 DataType::Struct(_) => ("lift_output_struct", false),

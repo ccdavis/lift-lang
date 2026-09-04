@@ -29,7 +29,7 @@ use std::rc::Rc;
 ///
 /// `PartialEq` is intentionally a no-op (always `true`): `Span` is attached to
 /// `Expr`/`Param` variants that derive `PartialEq`, and that derived equality
-/// feeds type-compatibility checks (e.g. `DataType::Range(Box<Expr>)`, struct
+/// feeds type-compatibility checks (e.g. `DataType::Range`, struct
 /// field comparisons). Two structurally identical nodes at different source
 /// positions must still compare equal, so spans never participate in equality.
 #[derive(Clone, Copy, Debug, Default)]
@@ -74,6 +74,20 @@ impl From<(usize, usize)> for Span {
     }
 }
 
+/// An error raised from a grammar action (surfaced as `ParseError::User`),
+/// with the span of the offending text so it can be reported like any other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParseUserError {
+    pub span: Span,
+    pub message: &'static str,
+}
+
+impl std::fmt::Display for ParseUserError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message)
+    }
+}
+
 impl Expr {
     /// A literal with no source location: for values the interpreter produces
     /// at run time, and for ASTs built by hand in tests. Parsed literals get
@@ -113,9 +127,7 @@ impl Expr {
             | Expr::Let { span, .. }
             | Expr::DefineType { span, .. }
             | Expr::If { span, .. }
-            | Expr::Match { span, .. }
             | Expr::While { span, .. }
-            | Expr::Return { span, .. }
             | Expr::Index { span, .. }
             | Expr::Len { span, .. } => *span,
             Expr::Unit
@@ -149,7 +161,6 @@ pub enum Operator {
 pub struct Param {
     pub name: String,
     pub data_type: DataType,
-    pub default: Option<Expr>,
     pub index: (usize, usize),
     pub copy: bool, // true = pass by value (mutable inside function), false = pass by reference (immutable)
     pub span: Span,
@@ -158,11 +169,12 @@ pub struct Param {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DataType {
     Unsolved,
-    /// The unit type (no useful value); used as the return type of functions
-    /// that return nothing, e.g. `Fn(Int): Unit`.
+    /// The unit type (no useful value): the type of `if` without `else`,
+    /// `while`, `output`, assignment and definitions, and the return type of
+    /// functions that return nothing (`Fn(Int): Unit`).
     Unit,
-    Optional(Box<DataType>),
-    Range(Box<Expr>),
+    /// The type of a range value such as `1..10`.
+    Range,
     Str,
     Int,
     Flt,
@@ -174,8 +186,6 @@ pub enum DataType {
     List {
         element_type: Box<DataType>,
     },
-    Set(Box<DataType>),
-    Enum(Vec<String>),
     /// Boxed so the variant payload is one pointer instead of String + Vec<Param>
     /// (~48 bytes). Without the box, this variant inflated `DataType` to 48 B
     /// and `Expr` to 144 B (vs 32/112 before), and the interpreter — which
@@ -1090,18 +1100,9 @@ pub enum Expr {
         final_else: Box<Expr>,
         span: Span,
     },
-    Match {
-        cond: Box<Expr>,
-        against: Vec<(Expr, Expr)>,
-        span: Span,
-    },
     While {
         cond: Box<Expr>,
         body: Box<Expr>,
-        span: Span,
-    },
-    Return {
-        expr: Box<Expr>,
         span: Span,
     },
     /// The absence of a value. Never parsed (it is synthesized for a missing

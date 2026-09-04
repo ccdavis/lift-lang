@@ -124,12 +124,7 @@ pub(crate) fn binary_expr(
                     ));
                 }
                 // Return a Range type containing the range expression
-                Ok(DataType::Range(Box::new(Expr::BinaryExpr {
-                    left: Box::new(left.clone()),
-                    op: Operator::Range,
-                    right: Box::new(right.clone()),
-                    span,
-                })))
+                Ok(DataType::Range)
             }
         }
 }

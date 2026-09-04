@@ -680,7 +680,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             DataType::Str => "lift_str_retain",
             DataType::List { .. } => "lift_list_retain",
             DataType::Map { .. } => "lift_map_retain",
-            DataType::Range(_) => "lift_range_retain",
+            DataType::Range => "lift_range_retain",
             DataType::Struct(_) => "lift_struct_retain",
             DataType::Fn { .. } => "lift_closure_retain",
             _ => return Ok(()), // Not a heap type
@@ -702,7 +702,7 @@ impl<'a, M: Module> CodeGenerator<'a, M> {
             DataType::Str => "lift_str_release",
             DataType::List { .. } => "lift_list_release",
             DataType::Map { .. } => "lift_map_release",
-            DataType::Range(_) => "lift_range_release",
+            DataType::Range => "lift_range_release",
             DataType::Struct(_) => "lift_struct_release",
             DataType::Fn { .. } => "lift_closure_release",
             _ => return Ok(()), // Not a heap type

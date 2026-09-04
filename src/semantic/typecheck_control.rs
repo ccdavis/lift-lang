@@ -110,17 +110,3 @@ pub(crate) fn program(
     }
     Ok(DataType::Unsolved)
 }
-
-/// `return e` — types as the expression it returns.
-pub(crate) fn return_expr(
-    expr: &Expr,
-    symbols: &SymbolTable,
-    scope: usize,
-) -> Result<DataType, CompileError> {
-    typecheck(expr, symbols, scope)
-}
-
-/// `match` is parsed and represented but not yet type checked.
-pub(crate) fn match_expr() -> Result<DataType, CompileError> {
-    Ok(DataType::Unsolved) // TODO: Implement match type checking
-}

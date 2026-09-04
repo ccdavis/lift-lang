@@ -3,7 +3,7 @@
 
 use super::{resolve_type_alias, types_compatible, DEBUG};
 use crate::symboltable::SymbolTable;
-use crate::syntax::{DataType, Expr, KeyData, LiteralData, Operator, Span};
+use crate::syntax::{DataType, Expr, KeyData, LiteralData, Operator};
 
 /// Type inference with symbol table lookup
 /// This function can resolve variable types and other context-dependent type information
@@ -59,7 +59,7 @@ pub fn determine_type_with_symbols(
                 Operator::Not => unreachable!("Not is unary"),
                 Operator::Range => match (&left_type, &right_type) {
                     (DataType::Int, DataType::Int) => {
-                        Some(DataType::Range(Box::new(expression.clone())))
+                        Some(DataType::Range)
                     }
                     _ => None,
                 },
@@ -396,12 +396,7 @@ pub fn determine_type(expression: &Expr) -> Option<DataType> {
                     // Range operator produces a Range type
                     match (&left_type, &right_type) {
                         (DataType::Int, DataType::Int) => {
-                            Some(DataType::Range(Box::new(Expr::BinaryExpr {
-                                left: left.clone(),
-                                op: Operator::Range,
-                                right: right.clone(),
-                                span: Span::NONE,
-                            })))
+                            Some(DataType::Range)
                         }
                         _ => None,
                     }
@@ -489,11 +484,7 @@ pub fn determine_type(expression: &Expr) -> Option<DataType> {
 
         Expr::Range { start, end, .. } => match (start, end) {
             (LiteralData::Int(_), LiteralData::Int(_)) => {
-                Some(DataType::Range(Box::new(Expr::Range {
-                    start: start.clone(),
-                    end: end.clone(),
-                    span: Span::NONE,
-                })))
+                Some(DataType::Range)
             }
             _ => None,
         },

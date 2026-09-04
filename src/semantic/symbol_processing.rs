@@ -160,7 +160,7 @@ pub fn add_symbols(
                             DataType::Bool => "Bool",
                             DataType::List { .. } => "List",
                             DataType::Map { .. } => "Map",
-                            DataType::Range(_) => "Range",
+                            DataType::Range => "Range",
                             _ => "",
                         };
 
@@ -293,7 +293,7 @@ pub fn add_symbols(
                     DataType::Bool => "Bool",
                     DataType::List { .. } => "List",
                     DataType::Map { .. } => "Map",
-                    DataType::Range(_) => "Range",
+                    DataType::Range => "Range",
                     _ => {
                         return Err(CompileError::typecheck(
                             &format!("Cannot call methods on type {:?}", resolved_type),
@@ -332,7 +332,7 @@ pub fn add_symbols(
                     DataType::Bool => "Bool",
                     DataType::List { .. } => "List",
                     DataType::Map { .. } => "Map",
-                    DataType::Range(_) => "Range",
+                    DataType::Range => "Range",
                     _ => "Unknown",
                 };
 
@@ -390,7 +390,6 @@ pub fn add_symbols(
                 let self_param = Param {
                     name: "self".to_string(),
                     data_type: self_type.clone(),
-                    default: None,
                     index: (0, 0),
                     copy: false, // self is immutable by default
                     span: Span::NONE,
@@ -517,10 +516,6 @@ pub fn add_symbols(
             let new_symbol_id = symbols.add_symbol(var_name, typed_value, _current_scope_id)?;
             *index = (_current_scope_id, new_symbol_id);
         }
-        Expr::Return {
-            expr: ref mut e, ..
-        } => add_symbols(e, symbols, _current_scope_id)?,
-
         Expr::ListLiteral {
             ref mut data,
             data_type: _,

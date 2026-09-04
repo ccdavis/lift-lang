@@ -23,7 +23,7 @@ pub(crate) fn data_type_to_type_tag(data_type: &DataType) -> i8 {
         DataType::Str => 3,         // TYPE_STR
         DataType::List { .. } => 4, // TYPE_LIST
         DataType::Map { .. } => 5,  // TYPE_MAP
-        DataType::Range(_) => 6,    // TYPE_RANGE
+        DataType::Range => 6,    // TYPE_RANGE
         DataType::Struct(_) => 7,   // TYPE_STRUCT
         DataType::Fn { .. } => 8,   // TYPE_CLOSURE
         _ => 0,                     // Fallback to Int for unknown types
@@ -38,12 +38,9 @@ pub(crate) fn data_type_to_cranelift_type(dt: &DataType, pointer_type: Type) -> 
         DataType::Str => pointer_type,
         DataType::List { .. } => pointer_type,
         DataType::Map { .. } => pointer_type,
-        DataType::Range(_) => pointer_type,
+        DataType::Range => pointer_type,
         DataType::Unsolved => types::I64,      // Fallback
         DataType::TypeRef(_) => pointer_type,  // User-defined types treated as pointers for now
-        DataType::Optional(_) => pointer_type, // Optionals treated as pointers
-        DataType::Set(_) => pointer_type,
-        DataType::Enum(_) => types::I64,     // Enums as integers
         DataType::Struct(_) => pointer_type, // Structs as pointers
         DataType::Fn { .. } => pointer_type, // Function pointers
         DataType::Unit => types::I64,        // Unit carries a dummy 0

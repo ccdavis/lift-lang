@@ -134,11 +134,7 @@ pub(crate) fn range(
     span: Span,
 ) -> Result<DataType, CompileError> {
     match (start, end) {
-        (LiteralData::Int(_), LiteralData::Int(_)) => Ok(DataType::Range(Box::new(Expr::Range {
-            start: start.clone(),
-            end: end.clone(),
-            span,
-        }))),
+        (LiteralData::Int(_), LiteralData::Int(_)) => Ok(DataType::Range),
         _ => Err(CompileError::typecheck(
             "Range literals must have integer bounds",
             span,
