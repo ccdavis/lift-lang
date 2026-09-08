@@ -1,0 +1,467 @@
+// A small Scheme interpreter written entirely in Lift. This is intentionally
+// a broad compiler stress test: recursive types and functions, string parsing,
+// lists, maps, structs, enums, exhaustive matching, closures and nested calls.
+//
+// Supported Scheme subset:
+//   integers, #t/#f, symbols, proper lists
+//   if, begin, define, lambda
+//   +, -, *, =, <, list, cons, car, cdr, null?, length
+
+type SExpr = enum(
+    Number(value: Int),
+    Boolean(value: Bool),
+    Symbol(name: Str),
+    Form(items: List of SExpr)
+);
+
+type Environment = Map of Str to SValue;
+
+type SValue = enum(
+    Integer(value: Int),
+    Truth(value: Bool),
+    Values(items: List of SValue),
+    Procedure(name: Str, params: List of Str, body: SExpr, captured: Environment),
+    Failure(message: Str)
+);
+
+type ReadResult = struct(expr: SExpr, next: Int);
+type AtomResult = struct(text: Str, next: Int);
+type EvalResult = struct(value: SValue, env: Environment);
+
+function char_at(source: Str, position: Int): Str {
+    source.substring(start: position, end: position + 1)
+};
+
+function is_space(character: Str): Bool {
+    character = ' ' or character = '\n' or character = '\t'
+};
+
+function is_delimiter(character: Str): Bool {
+    is_space(character: character) or character = '(' or character = ')'
+};
+
+function skip_space(source: Str, position: Int): Int {
+    let var cursor = position;
+    let size = len(source);
+    while cursor < size and is_space(character: char_at(source: source, position: cursor)) {
+        cursor := cursor + 1
+    };
+    cursor
+};
+
+function digit_value(character: Str): Int {
+    if character = '0' { 0 }
+    else if character = '1' { 1 }
+    else if character = '2' { 2 }
+    else if character = '3' { 3 }
+    else if character = '4' { 4 }
+    else if character = '5' { 5 }
+    else if character = '6' { 6 }
+    else if character = '7' { 7 }
+    else if character = '8' { 8 }
+    else if character = '9' { 9 }
+    else { -1 }
+};
+
+function is_integer_atom(text: Str): Bool {
+    let size = len(text);
+    let var cursor = 0;
+    let var valid = size > 0;
+    while cursor < size and valid {
+        valid := digit_value(character: char_at(source: text, position: cursor)) >= 0;
+        cursor := cursor + 1
+    };
+    valid
+};
+
+function integer_from_atom(text: Str): Int {
+    let var value = 0;
+    let var cursor = 0;
+    let size = len(text);
+    while cursor < size {
+        value := value * 10 + digit_value(character: char_at(source: text, position: cursor));
+        cursor := cursor + 1
+    };
+    value
+};
+
+function read_atom_text(source: Str, position: Int): AtomResult {
+    let size = len(source);
+    let var cursor = position;
+    while cursor < size and not is_delimiter(character: char_at(source: source, position: cursor)) {
+        cursor := cursor + 1
+    };
+    AtomResult(
+        text: source.substring(start: position, end: cursor),
+        next: cursor
+    )
+};
+
+function atom_expression(text: Str): SExpr {
+    if text = '#t' { SExpr.Boolean(value: true) }
+    else if text = '#f' { SExpr.Boolean(value: false) }
+    else if is_integer_atom(text: text) {
+        SExpr.Number(value: integer_from_atom(text: text))
+    }
+    else { SExpr.Symbol(name: text) }
+};
+
+function read_expression(source: Str, position: Int): ReadResult {
+    let cursor = skip_space(source: source, position: position);
+    let character = char_at(source: source, position: cursor);
+    if character = '(' {
+        let var next = skip_space(source: source, position: cursor + 1);
+        let var items: List of SExpr = [];
+        while char_at(source: source, position: next) <> ')' {
+            let item = read_expression(source: source, position: next);
+            items := items.append(item: item.expr);
+            next := skip_space(source: source, position: item.next)
+        };
+        ReadResult(expr: SExpr.Form(items: items), next: next + 1)
+    }
+    else {
+        let atom = read_atom_text(source: source, position: cursor);
+        ReadResult(expr: atom_expression(text: atom.text), next: atom.next)
+    }
+};
+
+function failure(message: Str, env: Environment): EvalResult {
+    EvalResult(value: SValue.Failure(message: message), env: env)
+};
+
+function truthy(value: SValue): Bool {
+    match value {
+        Integer(number) => true,
+        Truth(boolean) => boolean,
+        Values(items) => true,
+        Procedure(name, params, body, captured) => true,
+        Failure(message) => false
+    }
+};
+
+function number_value(value: SValue): Int {
+    match value {
+        Integer(number) => number,
+        Truth(boolean) => 0,
+        Values(items) => 0,
+        Procedure(name, params, body, captured) => 0,
+        Failure(message) => 0
+    }
+};
+
+function list_value(value: SValue): List of SValue {
+    let empty: List of SValue = [];
+    match value {
+        Integer(number) => empty,
+        Truth(boolean) => empty,
+        Values(items) => items,
+        Procedure(name, params, body, captured) => empty,
+        Failure(message) => empty
+    }
+};
+
+function is_failure(value: SValue): Bool {
+    match value {
+        Integer(number) => false,
+        Truth(boolean) => false,
+        Values(items) => false,
+        Procedure(name, params, body, captured) => false,
+        Failure(message) => true
+    }
+};
+
+function symbol_name(expr: SExpr): Str {
+    match expr {
+        Number(value) => '',
+        Boolean(value) => '',
+        Symbol(name) => name,
+        Form(items) => ''
+    }
+};
+
+function parameter_names(expr: SExpr): List of Str {
+    let empty: List of Str = [];
+    match expr {
+        Number(value) => empty,
+        Boolean(value) => empty,
+        Symbol(name) => empty,
+        Form(items) => {
+            let var names: List of Str = [];
+            for item in items {
+                names := names.append(item: symbol_name(expr: item))
+            };
+            names
+        }
+    }
+};
+
+function bind_parameters(
+    env: Environment,
+    params: List of Str,
+    args: List of SValue
+): Environment {
+    let var bound = env;
+    let var cursor = 0;
+    let count = len(params);
+    while cursor < count {
+        bound := bound.with(key: params[cursor], value: args[cursor]);
+        cursor := cursor + 1
+    };
+    bound
+};
+
+function add_values(values: List of SValue): SValue {
+    let var total = 0;
+    for value in values {
+        total := total + number_value(value: value)
+    };
+    SValue.Integer(value: total)
+};
+
+function multiply_values(values: List of SValue): SValue {
+    let var product = 1;
+    for value in values {
+        product := product * number_value(value: value)
+    };
+    SValue.Integer(value: product)
+};
+
+function apply_builtin(name: Str, args: List of SValue): SValue {
+    if name = '+' { add_values(values: args) }
+    else if name = '*' { multiply_values(values: args) }
+    else if name = '-' {
+        SValue.Integer(
+            value: number_value(value: args[0]) - number_value(value: args[1])
+        )
+    }
+    else if name = '=' {
+        SValue.Truth(
+            value: number_value(value: args[0]) = number_value(value: args[1])
+        )
+    }
+    else if name = '<' {
+        SValue.Truth(
+            value: number_value(value: args[0]) < number_value(value: args[1])
+        )
+    }
+    else if name = 'list' { SValue.Values(items: args) }
+    else if name = 'cons' {
+        let tail = list_value(value: args[1]);
+        SValue.Values(items: [args[0]].concat(other: tail))
+    }
+    else if name = 'car' {
+        let items = list_value(value: args[0]);
+        items[0]
+    }
+    else if name = 'cdr' {
+        let items = list_value(value: args[0]);
+        SValue.Values(items: items.slice(start: 1, end: len(items)))
+    }
+    else if name = 'null?' {
+        SValue.Truth(value: len(list_value(value: args[0])) = 0)
+    }
+    else if name = 'length' {
+        SValue.Integer(value: len(list_value(value: args[0])))
+    }
+    else { SValue.Failure(message: 'unknown primitive: ' + name) }
+};
+
+function is_builtin(name: Str): Bool {
+    name = '+' or name = '-' or name = '*' or name = '=' or name = '<'
+    or name = 'list' or name = 'cons' or name = 'car' or name = 'cdr'
+    or name = 'null?' or name = 'length'
+};
+
+function name_procedure(value: SValue, name: Str): SValue {
+    match value {
+        Integer(number) => value,
+        Truth(boolean) => value,
+        Values(items) => value,
+        Procedure(old_name, params, body, captured) => SValue.Procedure(
+            name: name,
+            params: params,
+            body: body,
+            captured: captured
+        ),
+        Failure(message) => value
+    }
+};
+
+function eval(expr: SExpr, env: Environment): EvalResult {
+    match expr {
+        Number(value) => EvalResult(value: SValue.Integer(value: value), env: env),
+        Boolean(value) => EvalResult(value: SValue.Truth(value: value), env: env),
+        Symbol(name) => {
+            if env.contains_key(key: name) {
+                EvalResult(value: env[name], env: env)
+            }
+            else { failure(message: 'unbound symbol: ' + name, env: env) }
+        },
+        Form(items) => {
+            if len(items) = 0 {
+                let empty: List of SValue = [];
+                EvalResult(value: SValue.Values(items: empty), env: env)
+            }
+            else {
+                let head = symbol_name(expr: items[0]);
+                if head = 'if' {
+                    let condition = eval(expr: items[1], env: env);
+                    if truthy(value: condition.value) {
+                        eval(expr: items[2], env: condition.env)
+                    }
+                    else { eval(expr: items[3], env: condition.env) }
+                }
+                else if head = 'define' {
+                    let name = symbol_name(expr: items[1]);
+                    let result = eval(expr: items[2], env: env);
+                    let named = name_procedure(value: result.value, name: name);
+                    EvalResult(
+                        value: named,
+                        env: result.env.with(key: name, value: named)
+                    )
+                }
+                else if head = 'lambda' {
+                    EvalResult(
+                        value: SValue.Procedure(
+                            name: '',
+                            params: parameter_names(expr: items[1]),
+                            body: items[2],
+                            captured: env
+                        ),
+                        env: env
+                    )
+                }
+                else if head = 'begin' {
+                    let empty: List of SValue = [];
+                    let var result = EvalResult(
+                        value: SValue.Values(items: empty),
+                        env: env
+                    );
+                    let var cursor = 1;
+                    let count = len(items);
+                    while cursor < count {
+                        result := eval(expr: items[cursor], env: result.env);
+                        cursor := cursor + 1
+                    };
+                    result
+                }
+                else {
+                    let builtin = is_builtin(name: head);
+                    let empty_args: List of SValue = [];
+                    let var args = empty_args;
+                    let var current = env;
+                    let var procedure = SValue.Failure(message: 'no procedure');
+                    if not builtin {
+                        let operator = eval(expr: items[0], env: current);
+                        procedure := operator.value;
+                        current := operator.env
+                    };
+                    let var cursor = 1;
+                    let count = len(items);
+                    while cursor < count {
+                        let argument = eval(expr: items[cursor], env: current);
+                        current := argument.env;
+                        args := args.append(item: argument.value);
+                        cursor := cursor + 1
+                    };
+                    if builtin {
+                        EvalResult(
+                            value: apply_builtin(name: head, args: args),
+                            env: current
+                        )
+                    }
+                    else {
+                        match procedure {
+                            Integer(number) => failure(
+                                message: 'number is not callable', env: current
+                            ),
+                            Truth(boolean) => failure(
+                                message: 'boolean is not callable', env: current
+                            ),
+                            Values(values) => failure(
+                                message: 'list is not callable', env: current
+                            ),
+                            Procedure(name, params, body, captured) => {
+                                let with_args = bind_parameters(
+                                    env: captured, params: params, args: args
+                                );
+                                let local = if name = '' {
+                                    with_args
+                                }
+                                else {
+                                    with_args.with(key: name, value: procedure)
+                                };
+                                let result = eval(expr: body, env: local);
+                                EvalResult(value: result.value, env: current)
+                            },
+                            Failure(message) => failure(
+                                message: message, env: current
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+};
+
+function run(source: Str): SValue {
+    let parsed = read_expression(source: source, position: 0);
+    let empty: Environment = #{};
+    eval(expr: parsed.expr, env: empty).value
+};
+
+function run_integer(source: Str): Int {
+    number_value(value: run(source: source))
+};
+
+function run_boolean(source: Str): Bool {
+    truthy(value: run(source: source))
+};
+
+// Reader + nested primitive application.
+output(run_integer(source: '(+ 1 (* 2 3) (- 10 4))'));
+
+// Conditional evaluation and booleans.
+output(run_integer(source: '(if (< 3 5) (+ 40 2) 0)'));
+output(run_boolean(source: '(= (* 6 7) 42)'));
+output(run_integer(source: '(if #f 1 9)'));
+
+// Proper-list construction and traversal.
+output(run_integer(source: '(car (cdr (cons 1 (list 2 3 4))))'));
+output(run_integer(source: '(length (cdr (list 10 20 30 40)))'));
+
+// Definition, first-class procedures and application.
+output(run_integer(source:
+    '(begin (define square (lambda (x) (* x x))) (square 12))'
+));
+
+// A returned closure captures its lexical environment.
+output(run_integer(source:
+    '(begin (define make-adder (lambda (x) (lambda (y) (+ x y)))) (define add7 (make-adder 7)) (add7 35))'
+));
+
+// A caller's binding does not replace a variable captured by a closure.
+output(run_integer(source:
+    '(begin (define x 100) (define add-x (lambda (y) (+ x y))) (define caller (lambda (x) (add-x 1))) (caller 999))'
+));
+
+// Conversely, a caller-local name is not visible to an earlier closure.
+output(is_failure(value: run(source:
+    '(begin (define f (lambda (n) hidden)) (define caller (lambda (hidden) (f 1))) (caller 99))'
+)));
+
+// Scheme procedures are first-class and can be passed to other procedures.
+output(run_integer(source:
+    '(begin (define apply (lambda (f x) (f x))) (apply (lambda (n) (* n 3)) 14))'
+));
+
+// Scheme recursion through a user-defined procedure.
+output(run_integer(source:
+    '(begin (define fact (lambda (n) (if (< n 2) 1 (* n (fact (- n 1)))))) (fact 6))'
+));
+
+// Recursive Scheme list processing, stressing both recursion and heap values.
+output(run_integer(source:
+    '(begin (define sum (lambda (xs) (if (null? xs) 0 (+ (car xs) (sum (cdr xs)))))) (sum (list 1 2 3 4 5)))'
+))

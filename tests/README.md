@@ -104,7 +104,7 @@ no expected file.
 | `test_nested_calls.lt` | Calls nested in arguments, receivers, operands, indices and `if` conditions |
 | `test_arg_eval_order.lt` | Arguments are evaluated in source order and bound by name; operand, element, field and receiver order |
 | `test_closure_capture.lt` | Named inner functions capturing outer `let` bindings, directly and transitively |
-| `test_closure_factory.lt` | A function returning a lambda that captures its parameters; positional calls through `Fn` values |
+| `test_closure_factory.lt` | A function returning a lambda that captures its parameters; labeled calls through `Fn` values |
 | `test_function_as_value.lt` | A named function bound with `let`, passed to a HOF, chosen by an `if`, annotated with `Fn` |
 | `test_fn_var_inference.lt` | Type inference for calls through `Fn`-typed lets and parameters |
 | `test_hof_apply.lt` | Lambdas passed to `apply`/`apply_twice` |
@@ -172,13 +172,14 @@ Small programs kept as isolated repros for `scripts/valgrind_check.sh`.
 | `test_recursive_release.lt` | Strings inside lists and maps, and a string read out by index |
 | `test_temp_cleanup.lt` | Temporaries from concatenation, method results and literals |
 | `test_temp_stress.lt` | Many temporaries: map keys, concat chains, method results, a loop |
-| `test_call_arg_refcount.lt` | Heap temporaries passed as arguments to functions, methods and lambdas |
+| `test_call_arg_refcount.lt` | Heap temporaries passed as arguments to functions, methods and lambdas, including a reordered labeled indirect call |
 | `test_self_rebind.lt` | `x := x` for Str, List and Map |
 
 ### Larger programs
 
 | File | Exercises |
 |---|---|
+| `test_scheme_interpreter.lt` | A Scheme reader and evaluator written in Lift: recursive syntax/value types, environments, lexical procedures, list primitives and Scheme-level recursion |
 | `mandelbrot_tiny_computed.lt` | Mandelbrot membership by recursion with Flt locals and a captured `max_iter` |
 | `mandelbrot_visual.lt` | A static ASCII Mandelbrot printed line by line |
 
