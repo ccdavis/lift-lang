@@ -24,6 +24,13 @@ lives in [`history/`](history/README.md) and is not maintained.
 - **[HIGHER_ORDER_FUNCTIONS.md](HIGHER_ORDER_FUNCTIONS.md)** — `Fn` types,
   lambdas, functions as values, captures, and how the JIT implements them.
 
+## Deferred designs
+
+- **[GENERICS_DESIGN.md](GENERICS_DESIGN.md)** — recommended syntax,
+  inference rules, and front-end monomorphization plan for user-defined
+  generic functions and nominal types. This is a design note, not implemented
+  language syntax.
+
 ## Tooling
 
 - **[LSP.md](LSP.md)** — the language server: pipeline, isolation, snapshot
