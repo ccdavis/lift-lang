@@ -203,6 +203,45 @@ pub unsafe extern "C" fn lift_map_new(capacity: i64, key_type: i8, value_type: i
     }))
 }
 
+/// # Safety
+/// `map` is live. The result owns a retained reference to each shared value.
+unsafe fn copy_map(map: *const LiftMap) -> *mut LiftMap {
+    let m = unsafe { map_ref(map) };
+    for &v in m.entries.values() {
+        unsafe {
+            retain_heap_value(v, m.value_type);
+        }
+    }
+    Box::into_raw(Box::new(LiftMap {
+        refcount: 1,
+        entries: m.entries.clone(),
+        key_type: m.key_type,
+        value_type: m.value_type,
+    }))
+}
+/// # Safety
+/// The map, key and value are live and borrowed for this call.
+pub unsafe extern "C" fn lift_map_with(map: *const LiftMap, key: i64, value: i64) -> *mut LiftMap {
+    let copy = unsafe { copy_map(map) };
+    unsafe {
+        retain_heap_value(value, (*copy).value_type);
+        lift_map_set(copy, key, value);
+    }
+    copy
+}
+/// # Safety
+/// The map and key are live and borrowed for this call.
+pub unsafe extern "C" fn lift_map_without(map: *const LiftMap, key: i64) -> *mut LiftMap {
+    let copy = unsafe { copy_map(map) };
+    unsafe {
+        let k = key_ref(key, (*copy).key_type);
+        if let Some(v) = (*copy).entries.remove(&k as &dyn AsKeyRef) {
+            release_heap_value(v, (*copy).value_type);
+        }
+    }
+    copy
+}
+
 /// Insert or overwrite `key -> value`. Overwriting releases the old value if
 /// it is heap-typed. The key is only copied when it is new.
 ///

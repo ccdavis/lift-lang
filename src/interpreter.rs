@@ -199,6 +199,13 @@ impl Run<'_> {
                 self.eval_branch(branch, frame)
             }
             Expr::While { cond, body, .. } => self.eval_while(cond, body, frame),
+            Expr::For {
+                source,
+                body,
+                index,
+                span,
+                ..
+            } => self.eval_for(source, body, *index, *span, frame),
 
             Expr::Output { data, .. } => self.eval_output(data, frame),
             Expr::Len { expr, span } => self.eval_len(expr, *span, frame),
@@ -210,6 +217,13 @@ impl Run<'_> {
             Expr::StructLiteral {
                 type_name, fields, ..
             } => self.eval_struct_literal(type_name, fields, frame),
+            Expr::EnumLiteral {
+                type_name,
+                variant_name,
+                fields,
+                ..
+            } => self.eval_enum_literal(type_name, variant_name, fields, frame),
+            Expr::Match { value, arms, span } => self.eval_match(value, arms, *span, frame),
             Expr::FieldAccess {
                 expr,
                 field_name,
@@ -467,6 +481,24 @@ impl Run<'_> {
     ) -> EvalResult {
         match op {
             Operator::Not => Ok(Value::Bool(!self.eval_condition(expr, frame)?)),
+            Operator::ToSet => {
+                let v = self.eval(expr, frame)?;
+                if matches!(v, Value::Set(_)) {
+                    return Ok(v);
+                }
+                let ty =
+                    crate::semantic::determine_type_with_symbols(expr, self.symbols, frame.scope())
+                        .and_then(|t| {
+                            crate::semantic::resolve_type(&t, self.symbols, frame.scope()).ok()
+                        });
+                let element = match &ty {
+                    Some(crate::syntax::DataType::List { element_type }) => Some(&**element_type),
+                    _ => None,
+                };
+                crate::value::to_set(&v, element)
+                    .map(|s| Value::Set(Rc::new(s)))
+                    .map_err(|e| err(e, span))
+            }
             other => Err(err(
                 format!(
                     "internal error: `{}` is not a unary operator",
@@ -475,6 +507,36 @@ impl Run<'_> {
                 span,
             )),
         }
+    }
+
+    fn eval_for(
+        &mut self,
+        source: &Expr,
+        body: &Expr,
+        index: (usize, usize),
+        span: Span,
+        frame: &Rc<Frame>,
+    ) -> EvalResult {
+        let source = self.eval(source, frame)?;
+        let items: Box<dyn Iterator<Item = Value> + '_> = match &source {
+            Value::List(xs) => Box::new(xs.iter().cloned()),
+            Value::Map(m) => Box::new(m.keys().map(Value::from)),
+            Value::Range(a, b) => Box::new((*a..=*b).map(Value::Int)),
+            Value::Set(s) => match &**s {
+                crate::sets::SetValue::Int(s) => {
+                    Box::new(s.0.iter().flat_map(|&(a, b)| a..=b).map(Value::Int))
+                }
+                crate::sets::SetValue::Str(s) => Box::new(s.iter().map(|s| Value::from(s.clone()))),
+                crate::sets::SetValue::Bool(s) => Box::new(s.iter().map(|&b| Value::Bool(b))),
+            },
+            _ => return Err(err("for requires a collection", span)),
+        };
+        for item in items {
+            let iteration = self.new_frame(index.0, frame);
+            iteration.set_slot(index.1, item);
+            self.eval(body, &iteration)?;
+        }
+        Ok(Value::Unit)
     }
 
     /// `output(a, b, ...)`: each value is printed as soon as it is evaluated,
@@ -513,6 +575,71 @@ impl Run<'_> {
             values.sort_by_key(|(name, _)| declared.iter().position(|d| *d == &**name));
         }
         Ok(Value::Struct(Rc::new(StructValue::new(type_name, values))))
+    }
+
+    fn eval_enum_literal(
+        &mut self,
+        type_name: &str,
+        variant_name: &str,
+        fields: &[(String, Expr)],
+        frame: &Rc<Frame>,
+    ) -> EvalResult {
+        let mut values: Vec<(Rc<str>, Value)> = Vec::with_capacity(fields.len());
+        for (name, expr) in fields {
+            values.push((name.as_str().into(), self.eval(expr, frame)?));
+        }
+        let resolved = crate::semantic::resolve_type(
+            &DataType::TypeRef(type_name.to_string()),
+            self.symbols,
+            frame.scope(),
+        )
+        .ok();
+        if let Some(DataType::Enum(def)) = &resolved {
+            if let Some(variant) = def.variants.iter().find(|v| v.name == variant_name) {
+                let declared: Vec<&str> = variant.fields.iter().map(|p| p.name.as_str()).collect();
+                values.sort_by_key(|(name, _)| declared.iter().position(|d| *d == &**name));
+            }
+        }
+        let canonical = match &resolved {
+            Some(DataType::Enum(def)) => def.name.as_str(),
+            _ => type_name,
+        };
+        Ok(Value::Struct(Rc::new(StructValue::new(
+            &format!("{canonical}.{variant_name}"),
+            values,
+        ))))
+    }
+
+    fn eval_match(
+        &mut self,
+        value: &Expr,
+        arms: &[crate::syntax::MatchArm],
+        span: Span,
+        frame: &Rc<Frame>,
+    ) -> EvalResult {
+        let Value::Struct(value) = self.eval(value, frame)? else {
+            return Err(err("internal error: match value is not an enum", span));
+        };
+        let variant = value
+            .type_name
+            .rsplit_once('.')
+            .map(|(_, variant)| variant)
+            .unwrap_or(&value.type_name);
+        let arm = arms
+            .iter()
+            .find(|arm| arm.variant_name == variant)
+            .ok_or_else(|| err("internal error: exhaustive match has no selected arm", span))?;
+        let payloads: Vec<Value> = value
+            .fields
+            .borrow()
+            .iter()
+            .map(|(_, value)| value.clone())
+            .collect();
+        let arm_frame = self.new_frame(arm.environment, frame);
+        for (index, payload) in arm.indexes.iter().zip(payloads) {
+            arm_frame.set_slot(index.1, payload);
+        }
+        self.eval(&arm.body, &arm_frame)
     }
 
     /// `s.field := v`: mutate the struct the variable at `index` holds, in
@@ -579,7 +706,7 @@ impl Run<'_> {
     ///
     /// The arguments are evaluated in source order before anything else is
     /// done (docs/SEMANTICS.md); they bind by name to declared functions and
-    /// methods, and by position when calling through a function value.
+    /// methods, and function values alike.
     fn call(
         &mut self,
         index: (usize, usize),
@@ -605,13 +732,32 @@ impl Run<'_> {
             Some(Value::Fn(closure)) => closure,
             found => return Err(not_callable(name, found, span)),
         };
-        let params = &closure.func.params;
         let ordered = if receiver.is_some() || self.symbols.is_function(&index) {
-            bind_by_name(params, receiver, args, values).map_err(|message| err(message, span))?
-        } else if values.len() == params.len() {
-            values
+            bind_by_name(&closure.func.params, receiver, args, values)
+                .map_err(|message| err(message, span))?
         } else {
-            return Err(arity_mismatch(name, params.len(), values.len(), span));
+            let ty = self.symbols.get_symbol_type(&index).ok_or_else(|| {
+                err(
+                    format!("internal error: function value '{name}' has no type"),
+                    span,
+                )
+            })?;
+            let resolved = crate::semantic::resolve_type(&ty, self.symbols, index.0)
+                .map_err(|e| err(e.to_string(), span))?;
+            let DataType::Fn { params, .. } = resolved else {
+                return Err(not_callable(name, Some(Value::Fn(closure)), span));
+            };
+            let params: Vec<crate::syntax::Param> = params
+                .into_iter()
+                .map(|p| crate::syntax::Param {
+                    name: p.name,
+                    data_type: p.data_type,
+                    index: (0, 0),
+                    copy: false,
+                    span: Span::NONE,
+                })
+                .collect();
+            bind_by_name(&params, None, args, values).map_err(|message| err(message, span))?
         };
         self.invoke(&closure, ordered, span)
     }
@@ -664,14 +810,6 @@ fn not_callable(name: &str, found: Option<Value>, span: Span) -> Box<RuntimeErro
             span,
         ),
     }
-}
-
-#[cold]
-fn arity_mismatch(name: &str, expected: usize, got: usize, span: Span) -> Box<RuntimeError> {
-    err(
-        format!("internal error: '{name}' takes {expected} arguments, got {got}"),
-        span,
-    )
 }
 
 #[cold]

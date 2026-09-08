@@ -1,37 +1,36 @@
 // Closures made by a factory function: each returned lambda captures the
 // factory's own parameters, so two closures from the same factory are
-// independent. Calls through an Fn-typed value are positional; the
-// argument name written at the call site is not checked.
+// independent. Calls through an Fn-typed value use its declared labels.
 
-function make_adder(n: Int): Fn(Int): Int {
-    Lambda (x: Int): Int { x + n }
+function make_adder(n: Int): Fn(value: Int): Int {
+    Lambda (value: Int): Int { value + n }
 };
 
 let add5 = make_adder(n: 5);
 let add10 = make_adder(n: 10);
-output(add5(x: 1));                 // 6
-output(add10(x: 1));                // 11
-output(add5(x: add10(x: 1)));       // 16
-output(add5(whatever: 1));          // 6  (name is ignored through an Fn value)
+output(add5(value: 1));                 // 6
+output(add10(value: 1));                // 11
+output(add5(value: add10(value: 1)));       // 16
+output(add5(value: 1));          // 6
 
 // A factory result can be passed straight on to a higher-order function.
-function apply(f: Fn(Int): Int, x: Int): Int { f(v: x) };
+function apply(f: Fn(value: Int): Int, x: Int): Int { f(value: x) };
 output(apply(f: add5, x: 4));                    // 9
 output(apply(f: make_adder(n: 100), x: 4));      // 104
 
 // Capturing a heap value (Str).
-function make_greeter(greeting: Str): Fn(Str): Str {
-    Lambda (name: Str): Str { greeting + ', ' + name }
+function make_greeter(greeting: Str): Fn(value: Str): Str {
+    Lambda (value: Str): Str { greeting + ', ' + value }
 };
 let hello = make_greeter(greeting: 'Hello');
 let hi = make_greeter(greeting: 'Hi');
-output(hello(name: 'Ann'));         // 'Hello, Ann'
-output(hi(name: 'Bob'));            // 'Hi, Bob'
+output(hello(value: 'Ann'));         // 'Hello, Ann'
+output(hi(value: 'Bob'));            // 'Hi, Bob'
 
 // Capturing more than one parameter.
-function make_counter(start: Int, step: Int): Fn(Int): Int {
-    Lambda (times: Int): Int { start + step * times }
+function make_counter(start: Int, step: Int): Fn(value: Int): Int {
+    Lambda (value: Int): Int { start + step * value }
 };
 let by_threes = make_counter(start: 1, step: 3);
-output(by_threes(times: 0));        // 1
-output(by_threes(times: 4))         // 13
+output(by_threes(value: 0));        // 1
+output(by_threes(value: 4))         // 13

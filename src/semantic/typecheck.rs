@@ -77,8 +77,15 @@ pub(crate) fn contains_unsolved(data_type: &DataType) -> bool {
         DataType::Fn {
             params,
             return_type,
-        } => params.iter().any(contains_unsolved) || contains_unsolved(return_type),
+        } => {
+            params.iter().any(|p| contains_unsolved(&p.data_type)) || contains_unsolved(return_type)
+        }
         DataType::Struct(def) => def.fields.iter().any(|p| contains_unsolved(&p.data_type)),
+        DataType::Enum(def) => def
+            .variants
+            .iter()
+            .flat_map(|v| &v.fields)
+            .any(|p| contains_unsolved(&p.data_type)),
         _ => false,
     }
 }
@@ -162,6 +169,10 @@ fn audit_expr(expr: &Expr, errors: &mut Vec<CompileError>) {
             audit_expr(cond, errors);
             audit_expr(body, errors);
         }
+        Expr::For { source, body, .. } => {
+            audit_expr(source, errors);
+            audit_expr(body, errors);
+        }
         Expr::Call { args, .. } => args.iter().for_each(|a| audit_expr(&a.value, errors)),
         Expr::MethodCall { receiver, args, .. } => {
             audit_expr(receiver, errors);
@@ -171,6 +182,11 @@ fn audit_expr(expr: &Expr, errors: &mut Vec<CompileError>) {
         Expr::DefineFunction { value, .. } => audit_expr(value, errors),
         Expr::StructLiteral { fields, .. } => {
             fields.iter().for_each(|(_, e)| audit_expr(e, errors))
+        }
+        Expr::EnumLiteral { fields, .. } => fields.iter().for_each(|(_, e)| audit_expr(e, errors)),
+        Expr::Match { value, arms, .. } => {
+            audit_expr(value, errors);
+            arms.iter().for_each(|arm| audit_expr(&arm.body, errors));
         }
         Expr::DefineType { .. } | Expr::Literal { .. } | Expr::Variable { .. } | Expr::Unit => {}
     }
@@ -184,6 +200,7 @@ enum Symbols<'a> {
 }
 
 pub(crate) struct Checker<'a> {
+    pub(crate) refinements: Vec<((usize, usize), crate::sets::IntSet)>,
     symbols: Symbols<'a>,
     /// Errors reported so far, in the order found.
     pub(crate) errors: Vec<CompileError>,
@@ -209,6 +226,7 @@ impl<'a> Checker<'a> {
 
     fn new(symbols: Symbols<'a>) -> Self {
         Self {
+            refinements: Vec::new(),
             symbols,
             errors: Vec::new(),
             lambda_stack: Vec::new(),
@@ -281,9 +299,20 @@ impl<'a> Checker<'a> {
                 params,
                 return_type,
             } => {
-                params.iter().any(|p| self.mentions_poisoned_type(p, scope))
+                params
+                    .iter()
+                    .any(|p| self.mentions_poisoned_type(&p.data_type, scope))
                     || self.mentions_poisoned_type(return_type, scope)
             }
+            DataType::Struct(def) => def
+                .fields
+                .iter()
+                .any(|p| self.mentions_poisoned_type(&p.data_type, scope)),
+            DataType::Enum(def) => def
+                .variants
+                .iter()
+                .flat_map(|v| &v.fields)
+                .any(|p| self.mentions_poisoned_type(&p.data_type, scope)),
             _ => false,
         }
     }
@@ -383,6 +412,14 @@ impl<'a> Checker<'a> {
         name: &str,
         span: Span,
     ) -> Result<DataType, CompileError> {
+        if let Some((_, values)) = self
+            .refinements
+            .iter()
+            .rev()
+            .find(|(slot, _)| slot == index)
+        {
+            return Ok(DataType::IntSubset(values.clone()));
+        }
         if self.is_poisoned(index) {
             return Err(CompileError::silent());
         }
@@ -560,8 +597,33 @@ impl<'a> Checker<'a> {
         expr: &mut Expr,
         scope: usize,
     ) -> Result<DataType, CompileError> {
+        if self.is_resolving() {
+            self.rewrite_enum_constructor(expr, scope)?;
+            if let Expr::Variable { name, span, .. } = expr {
+                if self
+                    .symbols()
+                    .find_index_reachable_from(name, scope)
+                    .is_none()
+                    && self.symbols().lookup_type(name, scope).is_some()
+                {
+                    if let DataType::IntSubset(s) =
+                        self.resolve(&DataType::TypeRef(name.clone()), scope, *span)?
+                    {
+                        *expr = super::set_checking::domain_expression(&s, *span);
+                    }
+                }
+            }
+        }
         match expr {
             Expr::Literal { value, .. } => Ok(literal_type(value)),
+            Expr::For {
+                name,
+                source,
+                body,
+                index,
+                element_type,
+                span,
+            } => self.for_expr(name, source, body, index, element_type, *span, scope),
             Expr::Unit => Ok(DataType::Unit),
 
             Expr::Program {
@@ -645,6 +707,13 @@ impl<'a> Checker<'a> {
                 fields,
                 span,
             } => self.struct_literal(type_name, fields, *span, scope),
+            Expr::EnumLiteral {
+                type_name,
+                variant_name,
+                fields,
+                span,
+            } => self.enum_literal(type_name, variant_name, fields, *span, scope),
+            Expr::Match { value, arms, span } => self.match_expr(value, arms, *span, scope),
             Expr::FieldAccess {
                 expr,
                 field_name,

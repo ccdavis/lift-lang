@@ -30,9 +30,45 @@ use crate::symboltable::SymbolTable;
 use crate::syntax::{BuiltinMethod, DataType};
 
 const KEYWORDS: &[&str] = &[
-    "let", "var", "function", "if", "else", "while", "type", "output", "len", "and", "or", "not",
-    "cpy", "struct", "self", "List", "Map", "Range", "Fn", "Int", "Flt", "Str", "Bool", "Unit",
-    "of", "to", "true", "false", "Lambda",
+    "let",
+    "var",
+    "function",
+    "if",
+    "else",
+    "while",
+    "for",
+    "match",
+    "type",
+    "output",
+    "len",
+    "and",
+    "or",
+    "not",
+    "Set",
+    "set",
+    "in",
+    "union",
+    "intersection",
+    "difference",
+    "subset",
+    "cpy",
+    "struct",
+    "enum",
+    "self",
+    "List",
+    "Map",
+    "Range",
+    "Fn",
+    "Int",
+    "Flt",
+    "Str",
+    "Bool",
+    "Unit",
+    "of",
+    "to",
+    "true",
+    "false",
+    "Lambda",
 ];
 
 /// How far back from the cursor to look for the receiver of a member access.
@@ -208,6 +244,9 @@ fn identifier_items(
         .collect();
 
     for (name, ty) in symbols.all_symbols() {
+        if name.starts_with('@') {
+            continue;
+        }
         let def = defs_by_name.get(name.as_str());
         let (kind, detail) = match def.map(|d| d.kind) {
             Some(DefKind::Function) => (
@@ -243,6 +282,8 @@ fn identifier_items(
         }
         let kind = if def.type_text.starts_with("struct(") {
             CompletionItemKind::STRUCT
+        } else if def.type_text.starts_with("enum(") {
+            CompletionItemKind::ENUM
         } else {
             CompletionItemKind::CLASS
         };
@@ -306,6 +347,31 @@ fn method_items(
             },
         });
     }
+    for (owner, ty) in symbols.all_types() {
+        let Some(def) = enum_for_completion(&ty, symbols) else {
+            continue;
+        };
+        for variant in &def.variants {
+            items.push(MemberItem {
+                owner: owner.clone(),
+                item: CompletionItem {
+                    label: variant.name.clone(),
+                    kind: Some(CompletionItemKind::ENUM_MEMBER),
+                    detail: Some(format!(
+                        "{} variant ({})",
+                        def.name,
+                        variant
+                            .fields
+                            .iter()
+                            .map(|p| format!("{}: {}", p.name, type_label(&p.data_type)))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                    ..Default::default()
+                },
+            });
+        }
+    }
     items
 }
 
@@ -318,7 +384,27 @@ fn receiver_types(symbols: &SymbolTable) -> HashMap<String, Vec<String>> {
             out.insert(name, owners);
         }
     }
+    for (name, ty) in symbols.all_types() {
+        if enum_for_completion(&ty, symbols).is_some() {
+            out.insert(name.clone(), vec![name]);
+        }
+    }
     out
+}
+
+fn enum_for_completion(
+    ty: &DataType,
+    symbols: &SymbolTable,
+) -> Option<Box<crate::syntax::EnumDef>> {
+    let mut current = ty.clone();
+    for _ in 0..32 {
+        match current {
+            DataType::Enum(def) => return Some(def),
+            DataType::TypeRef(name) => current = symbols.lookup_type(&name, 0)?,
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// The type names a value of type `ty` can have methods looked up under, or
@@ -337,7 +423,7 @@ fn owner_names(ty: &DataType, symbols: &SymbolTable) -> Option<Vec<String>> {
                 names.push("Str".to_string());
                 break;
             }
-            DataType::Int => {
+            DataType::Int | DataType::IntConstraint(_) | DataType::IntSubset(_) => {
                 names.push("Int".to_string());
                 break;
             }
@@ -353,11 +439,21 @@ fn owner_names(ty: &DataType, symbols: &SymbolTable) -> Option<Vec<String>> {
                 names.push("List".to_string());
                 break;
             }
+            DataType::Set { .. } => {
+                names.push("Set".to_owned());
+                break;
+            }
             DataType::Map { .. } => {
                 names.push("Map".to_string());
                 break;
             }
             DataType::Struct(def) => {
+                if !names.contains(&def.name) {
+                    names.push(def.name.clone());
+                }
+                break;
+            }
+            DataType::Enum(def) => {
                 if !names.contains(&def.name) {
                     names.push(def.name.clone());
                 }
@@ -555,6 +651,20 @@ mod tests {
             "type P = struct(n: Int);\nfunction P.get(): Int { self.n };\nlet p = P(n: 1);\noutput(p.)";
         let got = labels_with_symbols(editing, defined, 3, 9);
         assert_eq!(got, vec!["get".to_string()], "got: {got:?}");
+    }
+
+    #[test]
+    fn enum_type_completion_offers_variants_including_through_aliases() {
+        let defined = "type Result = enum(Ok(value: Int), Error(message: Str)); type R = Result";
+        let got = labels_with_symbols(
+            "type Result = enum(Ok(value: Int), Error(message: Str)); type R = Result; let x = R.",
+            defined,
+            0,
+            89,
+        );
+        assert!(got.contains(&"Ok".to_string()), "got: {got:?}");
+        assert!(got.contains(&"Error".to_string()), "got: {got:?}");
+        assert!(!got.contains(&"upper".to_string()), "got: {got:?}");
     }
 
     #[test]

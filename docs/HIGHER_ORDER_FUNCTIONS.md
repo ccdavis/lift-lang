@@ -1,6 +1,6 @@
 # Higher-order functions
 
-Functions are values in Lift. A value of type `Fn(T1, T2): R` can be bound
+Functions are values in Lift. A value of type `Fn(a: T1, b: T2): R` can be bound
 with `let`, passed as an argument, returned from a function, stored in a
 collection, and called. Both backends support all of this, including
 closures that capture variables from the scope where they were created.
@@ -8,8 +8,8 @@ closures that capture variables from the scope where they were created.
 ## Function types and lambdas
 
 ```
-Fn(Int): Int           // one parameter
-Fn(Int, Int): Bool     // two parameters
+Fn(value: Int): Int           // one parameter
+Fn(left: Int, right: Int): Bool     // two parameters
 Fn(): Unit             // no parameters, no value
 ```
 
@@ -18,8 +18,8 @@ as a named function:
 
 ```lift
 let square = Lambda(n: Int): Int { n * n };
-let greet: Fn(Str): Str = Lambda(name: Str): Str { 'hi ' + name };
-output(square(n: 5), greet(name: 'Lift'))
+let greet: Fn(value: Str): Str = Lambda(value: Str): Str { 'hi ' + value };
+output(square(n: 5), greet(value: 'Lift'))
 ```
 
 ```
@@ -30,32 +30,35 @@ A named function is a value too, and can be used wherever an `Fn` is
 expected:
 
 ```lift
-function inc(x: Int): Int { x + 1 };
+function inc(value: Int): Int { value + 1 };
 let f = inc;
-let g: Fn(Int): Int = inc;
-output(f(x: 1), g(x: 2))
+let g: Fn(value: Int): Int = inc;
+output(f(value: 1), g(value: 2))
 ```
 
 ```
 2 3
 ```
 
-(`output(f)` prints `<fn(Int): Int>` under the interpreter, but the JIT
-rejects it with "cannot output a value of type Fn(Int): Int"; see the known
-limitations in `CLAUDE.md`.)
+`output(f)` prints the labeled function type, such as `<fn(x: Int): Int>`.
 
 ## Calling through a function value
 
-Function *types* carry no parameter names, so a call through an `Fn`-typed
-variable or parameter binds its arguments **by position**; the names written
-at the call site are still required by the syntax but are ignored:
+Function types carry parameter labels, so calls through variables and
+parameters bind by label exactly like direct calls. Labels are part of the
+function type contract: `Fn(value: Int): Int` is not interchangeable with
+`Fn(index: Int): Int`, even though the value types match. A named function or
+lambda used where an `Fn` type is expected must therefore declare the same
+labels. Source order at a call site is free:
 
 ```lift
-function apply(f: Fn(Int): Int, v: Int): Int { f(value: v) };
-function apply_twice(f: Fn(Int): Int, v: Int): Int { f(x: f(x: v)) };
+function apply(f: Fn(value: Int): Int, v: Int): Int { f(value: v) };
+function apply_twice(f: Fn(value: Int): Int, v: Int): Int {
+    f(value: f(value: v))
+};
 
-output(apply(f: Lambda(n: Int): Int { n * 2 }, v: 5));
-output(apply_twice(f: Lambda(n: Int): Int { n + 10 }, v: 3))
+output(apply(f: Lambda(value: Int): Int { value * 2 }, v: 5));
+output(apply_twice(f: Lambda(value: Int): Int { value + 10 }, v: 3))
 ```
 
 ```
@@ -63,11 +66,9 @@ output(apply_twice(f: Lambda(n: Int): Int { n + 10 }, v: 3))
 23
 ```
 
-The argument count must match the type; a mismatch is a compile error
-(`function value 'f' of type Fn(Int): Int takes 1 argument, got 2; calls
-through a function value are positional`). A call target is always a plain
-name, so a function stored in a list must be bound to a name before it is
-called.
+Unknown, duplicate, and missing labels are compile errors. Function-valued
+expressions can be called directly as well, including
+`handlers[0](value: 1)` and `factory()(value: 1)`.
 
 ## Captures and closures
 
@@ -80,8 +81,8 @@ lets both backends implement captures the same way.
 let k = 10;
 let add_k = Lambda(x: Int): Int { x + k };
 
-function make_adder(n: Int): Fn(Int): Int {
-    Lambda(x: Int): Int { x + n }
+function make_adder(n: Int): Fn(value: Int): Int {
+    Lambda(value: Int): Int { value + n }
 };
 let add5 = make_adder(n: 5);
 
@@ -90,7 +91,7 @@ function outer(a: Int): Int {
     inner(b: 1)
 };
 
-output(add_k(x: 1), add5(x: 1), outer(a: 41))
+output(add_k(x: 1), add5(value: 1), outer(a: 41))
 ```
 
 ```
@@ -112,41 +113,40 @@ Type check Error: line 2, col 21: cannot capture mutable variable 'n' in a closu
 
 ## Writing higher-order functions
 
-User-defined combinators over lists work with the usual pattern of a
-`while` loop and an index. Lists are immutable and have no `push` or `+`,
-so combinators that *build* a list are not expressible yet; ones that fold,
-count, search or act for effect are:
+User-defined combinators can use `for` traversal and the immutable
+`append`, `concat`, and `updated` builders. The manual `while` and index
+style below remains valid and is useful for folds that need an index.
 
 ```lift
-function sum_with(xs: List of Int, f: Fn(Int): Int): Int {
+function sum_with(xs: List of Int, f: Fn(value: Int): Int): Int {
     let var i = 0;
     let var total = 0;
     while i < (len(xs)) {
-        total := total + f(x: xs[i]);
+        total := total + f(value: xs[i]);
         i := i + 1
     };
     total
 };
 
-function count_if(xs: List of Int, pred: Fn(Int): Bool): Int {
+function count_if(xs: List of Int, pred: Fn(value: Int): Bool): Int {
     let var i = 0;
     let var n = 0;
     while i < (len(xs)) {
-        if pred(x: xs[i]) { n := n + 1 };
+        if pred(value: xs[i]) { n := n + 1 };
         i := i + 1
     };
     n
 };
 
-function for_each(xs: List of Str, f: Fn(Str): Unit): Unit {
+function for_each(xs: List of Str, f: Fn(value: Str): Unit): Unit {
     let var i = 0;
-    while i < (len(xs)) { f(s: xs[i]); i := i + 1 }
+    while i < (len(xs)) { f(value: xs[i]); i := i + 1 }
 };
 
 let nums = [1, 2, 3, 4, 5];
-output(sum_with(xs: nums, f: Lambda(x: Int): Int { x * x }));
-output(count_if(xs: nums, pred: Lambda(x: Int): Bool { x / 2 * 2 = x }));
-for_each(xs: ['a', 'b'], f: Lambda(s: Str): Unit { output(s.upper()) })
+output(sum_with(xs: nums, f: Lambda(value: Int): Int { value * value }));
+output(count_if(xs: nums, pred: Lambda(value: Int): Bool { value / 2 * 2 = value }));
+for_each(xs: ['a', 'b'], f: Lambda(value: Str): Unit { output(value.upper()) })
 ```
 
 ```
@@ -176,5 +176,5 @@ to appear as an operand.
   the body. Closures are reference counted like every other heap value under
   the ownership rule in `src/cranelift/codegen.rs`.
 
-Type aliases can name function types (`type IntOp = Fn(Int, Int): Int`), and
+Type aliases can name function types (`type IntOp = Fn(left: Int, right: Int): Int`), and
 equality on function values holds only for the same closure.

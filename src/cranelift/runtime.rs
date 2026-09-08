@@ -94,6 +94,11 @@ runtime_functions! {
     ListSet => "lift_list_set"(P, I64, I64);
     ListGet => "lift_list_get"(P, I64) -> I64;
     ListLen => "lift_list_len"(P) -> I64;
+    ListAppend => "lift_list_append"(P, I64) -> P;
+    ListConcat => "lift_list_concat"(P, P) -> P;
+    ListUpdated => "lift_list_updated"(P, I64, I64) -> P;
+    MapWith => "lift_map_with"(P, I64, I64) -> P;
+    MapWithout => "lift_map_without"(P, I64) -> P;
     ListFirst => "lift_list_first"(P) -> I64;
     ListLast => "lift_list_last"(P) -> I64;
     ListContains => "lift_list_contains"(P, I64) -> I8;
@@ -118,6 +123,19 @@ runtime_functions! {
     MapRelease => "lift_map_release"(P);
 
     RangeNew => "lift_range_new"(I64, I64) -> P;
+    SetFrom => "lift_set_from"(I64, I8) -> P;
+    IterNew => "lift_iter_new"(I64, I8) -> P;
+    IterNext => "lift_iter_next"(P) -> I8;
+    IterValue => "lift_iter_value"(P) -> I64;
+    IterRelease => "lift_iter_release"(P);
+    SetAlgebra => "lift_set_algebra"(P, P, I8) -> P;
+    SetSubset => "lift_set_subset"(P, P) -> I8;
+    SetContains => "lift_set_contains"(P, I64) -> I8;
+    SetEq => "lift_set_eq"(P, P) -> I8;
+    SetLen => "lift_set_len"(P) -> I64;
+    SetRetain => "lift_set_retain"(P);
+    SetRelease => "lift_set_release"(P);
+    OutputSet => "lift_output_set"(P);
     RangeEq => "lift_range_eq"(P, P) -> I8;
     RangeRetain => "lift_range_retain"(P);
     RangeRelease => "lift_range_release"(P);
@@ -125,6 +143,7 @@ runtime_functions! {
     StructNew => "lift_struct_new"(P) -> P;
     StructSetField => "lift_struct_set_field"(P, I64, I64);
     StructGetField => "lift_struct_get_field"(P, I64) -> I64;
+    StructIsType => "lift_struct_is_type"(P, P) -> I8;
     StructEq => "lift_struct_eq"(P, P) -> I8;
     StructRetain => "lift_struct_retain"(P);
     StructRelease => "lift_struct_release"(P);

@@ -13,11 +13,13 @@
 use crate::symboltable::SymbolTable;
 use crate::syntax::{DataType, Operator, Span};
 
+pub mod set_checking;
 pub(crate) mod symbol_processing;
 pub(crate) mod type_inference;
 pub(crate) mod typecheck;
 pub(crate) mod typecheck_collections;
 pub(crate) mod typecheck_control;
+pub(crate) mod typecheck_enums;
 pub(crate) mod typecheck_expr;
 pub(crate) mod typecheck_functions;
 pub(crate) mod typecheck_structs;
@@ -254,7 +256,7 @@ impl std::error::Error for CompileError {}
 /// Resolve every alias in `data_type`, as seen from `scope`, to the type it
 /// stands for. Aliases chain to any depth; a cycle is an error.
 ///
-/// A reference to a struct resolves to the struct definition (structs are
+/// A reference to a struct or enum resolves to its definition (both are
 /// nominal, so that is as far as resolution goes). List, map and function
 /// types are resolved component-wise. Errors carry no span; the caller
 /// supplies the node's.
@@ -274,6 +276,12 @@ fn resolve_with_trail(
     trail: &mut Vec<String>,
 ) -> Result<DataType, CompileError> {
     match data_type {
+        DataType::IntConstraint(e) => Ok(DataType::IntSubset(set_checking::domain(
+            e, symbols, scope, trail,
+        )?)),
+        DataType::Set { element_type } => Ok(DataType::Set {
+            element_type: Box::new(resolve_with_trail(element_type, symbols, scope, trail)?),
+        }),
         DataType::TypeRef(name) => {
             if let Some(first) = trail.iter().position(|n| n == name) {
                 let mut chain: Vec<&str> = trail[first..].iter().map(String::as_str).collect();
@@ -289,7 +297,7 @@ fn resolve_with_trail(
                     Span::NONE,
                 ));
             };
-            if matches!(target, DataType::Struct(_)) {
+            if matches!(target, DataType::Struct(_) | DataType::Enum(_)) {
                 return Ok(target);
             }
             // The alias's own definition is read in the scope that defined it,
@@ -312,19 +320,39 @@ fn resolve_with_trail(
         DataType::Fn {
             params,
             return_type,
-        } => Ok(DataType::Fn {
-            params: params
-                .iter()
-                .map(|p| resolve_with_trail(p, symbols, scope, trail))
-                .collect::<Result<Vec<_>, _>>()?,
-            return_type: Box::new(resolve_with_trail(return_type, symbols, scope, trail)?),
-        }),
+        } => {
+            let mut labels = std::collections::HashSet::new();
+            for param in params {
+                if !labels.insert(param.name.as_str()) {
+                    return Err(CompileError::structure(
+                        &format!(
+                            "function type label '{}' appears more than once",
+                            param.name
+                        ),
+                        param.span,
+                    ));
+                }
+            }
+            Ok(DataType::Fn {
+                params: params
+                    .iter()
+                    .map(|p| {
+                        Ok(crate::syntax::FnTypeParam {
+                            name: p.name.clone(),
+                            data_type: resolve_with_trail(&p.data_type, symbols, scope, trail)?,
+                            span: p.span,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                return_type: Box::new(resolve_with_trail(return_type, symbols, scope, trail)?),
+            })
+        }
         _ => Ok(data_type.clone()),
     }
 }
 
 /// Follow only the outermost alias of `data_type` to the primitive, collection,
-/// function or struct it names, leaving nested types (a list's element type, a
+/// function, struct or enum it names, leaving nested types (a list's element type, a
 /// map's key and value types) as written. This is what a built-in method
 /// signature is instantiated from: `first()` on a `List of Name` returns
 /// `Name`, not the type `Name` stands for, so `Name`'s methods stay callable
@@ -352,7 +380,7 @@ pub(crate) fn resolve_head(
                 Span::NONE,
             ));
         };
-        if matches!(target, DataType::Struct(_)) {
+        if matches!(target, DataType::Struct(_) | DataType::Enum(_)) {
             return Ok(target);
         }
         trail.push(name.clone());
@@ -375,6 +403,11 @@ pub(crate) fn resolve_head(
 /// `Unsolved` is compatible with nothing.
 pub(crate) fn types_compatible(expected: &DataType, actual: &DataType) -> bool {
     match (expected, actual) {
+        (DataType::Int, DataType::IntSubset(_)) => true,
+        (DataType::IntSubset(a), DataType::IntSubset(b)) => b.is_subset(a),
+        (DataType::Set { element_type: a }, DataType::Set { element_type: b }) => {
+            types_compatible(a, b)
+        }
         (DataType::Int, DataType::Int)
         | (DataType::Flt, DataType::Flt)
         | (DataType::Str, DataType::Str)
@@ -395,11 +428,14 @@ pub(crate) fn types_compatible(expected: &DataType, actual: &DataType) -> bool {
             },
         ) => types_compatible(k1, k2) && types_compatible(v1, v2),
         (DataType::Struct(d1), DataType::Struct(d2)) => d1.name == d2.name,
+        (DataType::Enum(d1), DataType::Enum(d2)) => d1.name == d2.name,
         // An unresolved reference can only be a struct name (aliases resolve
         // away); compare it by name too.
         (DataType::TypeRef(n1), DataType::TypeRef(n2)) => n1 == n2,
         (DataType::TypeRef(name), DataType::Struct(def))
         | (DataType::Struct(def), DataType::TypeRef(name)) => *name == def.name,
+        (DataType::TypeRef(name), DataType::Enum(def))
+        | (DataType::Enum(def), DataType::TypeRef(name)) => *name == def.name,
         (
             DataType::Fn {
                 params: p1,
@@ -414,7 +450,7 @@ pub(crate) fn types_compatible(expected: &DataType, actual: &DataType) -> bool {
                 && p1
                     .iter()
                     .zip(p2.iter())
-                    .all(|(a, b)| types_compatible(a, b))
+                    .all(|(a, b)| a.name == b.name && types_compatible(&b.data_type, &a.data_type))
                 && types_compatible(r1, r2)
         }
         _ => false,
@@ -481,13 +517,17 @@ pub(crate) fn method_namespace(
                     ));
                 };
                 names.push(name);
-                if matches!(target, DataType::Struct(_)) {
+                if matches!(target, DataType::Struct(_) | DataType::Enum(_)) {
                     return Ok(names);
                 }
                 current = target;
                 lookup_scope = defining_scope;
             }
             DataType::Struct(def) => {
+                names.push(def.name.clone());
+                return Ok(names);
+            }
+            DataType::Enum(def) => {
                 names.push(def.name.clone());
                 return Ok(names);
             }
@@ -505,10 +545,11 @@ pub(crate) fn method_namespace(
 pub(crate) fn builtin_namespace(data_type: &DataType) -> Option<&'static str> {
     match data_type {
         DataType::Str => Some("Str"),
-        DataType::Int => Some("Int"),
+        DataType::Int | DataType::IntSubset(_) | DataType::IntConstraint(_) => Some("Int"),
         DataType::Flt => Some("Flt"),
         DataType::Bool => Some("Bool"),
         DataType::List { .. } => Some("List"),
+        DataType::Set { .. } => Some("Set"),
         DataType::Map { .. } => Some("Map"),
         DataType::Range => Some("Range"),
         _ => None,
@@ -518,6 +559,13 @@ pub(crate) fn builtin_namespace(data_type: &DataType) -> Option<&'static str> {
 /// The source spelling of an operator, for messages.
 pub(crate) fn op_symbol(op: &Operator) -> &'static str {
     match op {
+        Operator::Union => "union",
+        Operator::Intersection => "intersection",
+        Operator::Difference => "difference",
+        Operator::In => "in",
+        Operator::NotIn => "not in",
+        Operator::Subset => "subset",
+        Operator::ToSet => "set",
         Operator::Add => "+",
         Operator::Sub => "-",
         Operator::Mul => "*",

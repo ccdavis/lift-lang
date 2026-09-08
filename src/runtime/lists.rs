@@ -70,6 +70,41 @@ pub unsafe extern "C" fn lift_list_new(capacity: i64, elem_type: i8) -> *mut Lif
     new_list(Vec::with_capacity(cap), elem_type)
 }
 
+/// # Safety
+/// `list` and `item` are live; the result shares borrowed elements.
+pub unsafe extern "C" fn lift_list_append(list: *const LiftList, item: i64) -> *mut LiftList {
+    let l = unsafe { list_ref(list) };
+    let mut elements = l.elements.clone();
+    elements.push(item);
+    unsafe { new_list_sharing(elements, l.elem_type) }
+}
+/// # Safety
+/// Both lists are live and have the same element type.
+pub unsafe extern "C" fn lift_list_concat(a: *const LiftList, b: *const LiftList) -> *mut LiftList {
+    let (a, b) = unsafe { (list_ref(a), list_ref(b)) };
+    let mut elements = a.elements.clone();
+    elements.extend_from_slice(&b.elements);
+    unsafe { new_list_sharing(elements, a.elem_type) }
+}
+/// # Safety
+/// `list` and `item` are live. The index is bounds checked.
+pub unsafe extern "C" fn lift_list_updated(
+    list: *const LiftList,
+    index: i64,
+    item: i64,
+) -> *mut LiftList {
+    let l = unsafe { list_ref(list) };
+    if index < 0 || index as usize >= l.elements.len() {
+        runtime_error(&format!(
+            "Index {index} out of bounds for list of length {}",
+            l.elements.len()
+        ));
+    }
+    let mut elements = l.elements.clone();
+    elements[index as usize] = item;
+    unsafe { new_list_sharing(elements, l.elem_type) }
+}
+
 /// Store `value` at `index`. Codegen fills list literals in order, so
 /// `index == len` appends; `index < len` overwrites (releasing a heap element
 /// that was there); anything else is an internal error.

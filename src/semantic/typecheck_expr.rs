@@ -9,7 +9,10 @@ use super::{op_symbol, types_compatible, CompileError};
 use crate::syntax::{DataType, Expr, Operator, Span};
 
 fn is_numeric(data_type: &DataType) -> bool {
-    matches!(data_type, DataType::Int | DataType::Flt)
+    matches!(
+        data_type,
+        DataType::Int | DataType::IntSubset(_) | DataType::Flt
+    )
 }
 
 impl Checker<'_> {
@@ -27,8 +30,13 @@ impl Checker<'_> {
     ) -> Result<DataType, CompileError> {
         let left_type = self.check(left, scope)?;
         let right_type = self.check(right, scope)?;
-        let lhs = self.resolve(&left_type, scope, left.span())?;
-        let rhs = self.resolve(&right_type, scope, right.span())?;
+        let lhs =
+            super::set_checking::erase_constraints(self.resolve(&left_type, scope, left.span())?);
+        let rhs = super::set_checking::erase_constraints(self.resolve(
+            &right_type,
+            scope,
+            right.span(),
+        )?);
 
         let symbol = op_symbol(op);
         for (operand, resolved) in [(&*left, &lhs), (&*right, &rhs)] {
@@ -41,6 +49,26 @@ impl Checker<'_> {
         }
 
         match op {
+            Operator::Union | Operator::Intersection | Operator::Difference | Operator::Subset => {
+                let member = |t: &DataType| match t {
+                    DataType::Range => Some(DataType::Int),
+                    DataType::Set { element_type } | DataType::List { element_type } if matches!(&**element_type, DataType::Int | DataType::Str | DataType::Bool) => Some(*element_type.clone()),
+                    _ => None,
+                };
+                match (member(&lhs), member(&rhs)) {
+                    (Some(a), Some(b)) if a == b => Ok(if matches!(op, Operator::Subset) { DataType::Bool } else { DataType::Set { element_type: Box::new(a) } }),
+                    _ => Err(CompileError::typecheck("set algebra requires sets or ranges with the same base member type", span)),
+                }
+            }
+            Operator::In | Operator::NotIn => {
+                let member = match &rhs {
+                    DataType::Range => DataType::Int,
+                    DataType::Set { element_type } | DataType::List { element_type } => *element_type.clone(),
+                    DataType::Map { key_type, .. } => *key_type.clone(),
+                    _ => return Err(CompileError::typecheck("membership requires a set, range, list or map", right.span())),
+                };
+                if types_compatible(&member, &lhs) { Ok(DataType::Bool) } else { Err(CompileError::typecheck(&format!("membership requires {member}, got {left_type}"), left.span())) }
+            }
             Operator::Add | Operator::Sub | Operator::Mul | Operator::Div => match (&lhs, &rhs) {
                 (DataType::Int, DataType::Int) => Ok(DataType::Int),
                 (DataType::Flt, DataType::Flt)
@@ -68,6 +96,8 @@ impl Checker<'_> {
                 }
             }
             Operator::Eq | Operator::Neq => {
+                let integer_set = |t: &DataType| matches!(t, DataType::Range) || matches!(t, DataType::Set { element_type } if matches!(&**element_type, DataType::Int));
+                if integer_set(&lhs) && integer_set(&rhs) { return Ok(DataType::Bool); }
                 if types_compatible(&lhs, &rhs) || (is_numeric(&lhs) && is_numeric(&rhs)) {
                     Ok(DataType::Bool)
                 } else {
@@ -95,7 +125,7 @@ impl Checker<'_> {
                     span,
                 )),
             },
-            Operator::Not => Err(CompileError::internal(
+            Operator::Not | Operator::ToSet => Err(CompileError::internal(
                 "`not` used as a binary operator",
                 span,
             )),
@@ -113,6 +143,31 @@ impl Checker<'_> {
         let expr_type = self.check(expr, scope)?;
         let resolved = self.resolve(&expr_type, scope, expr.span())?;
         match op {
+            Operator::ToSet => {
+                let element_type = match resolved {
+                    DataType::Range => DataType::Int,
+                    DataType::Set { element_type } | DataType::List { element_type } => {
+                        *element_type
+                    }
+                    _ => {
+                        return Err(CompileError::typecheck(
+                            "set requires a list, range or set",
+                            span,
+                        ))
+                    }
+                };
+                let base = super::set_checking::erase_constraints(self.resolve(
+                    &element_type,
+                    scope,
+                    span,
+                )?);
+                if !matches!(base, DataType::Int | DataType::Str | DataType::Bool) {
+                    return Err(CompileError::typecheck("set members currently require Int, Str or Bool; compound member equality is not yet supported", span));
+                }
+                Ok(DataType::Set {
+                    element_type: Box::new(element_type),
+                })
+            }
             Operator::Not => match resolved {
                 DataType::Bool => Ok(DataType::Bool),
                 _ => Err(CompileError::typecheck(
@@ -265,11 +320,11 @@ impl Checker<'_> {
         }
 
         let recorded = if annotated {
-            if let Err(err) = self.compatible(
+            if let Err(err) = self.compatible_value(
                 &declared,
                 &value_type,
                 scope,
-                value.span(),
+                value,
                 &format!("type annotation mismatch for '{var_name}'"),
             ) {
                 fail!(err);
@@ -327,11 +382,11 @@ impl Checker<'_> {
                 value.span(),
             ));
         }
-        self.compatible(
+        self.compatible_value(
             &var_type,
             &value_type,
             scope,
-            value.span(),
+            value,
             &format!("cannot assign to '{name}'"),
         )?;
         Ok(DataType::Unit)
@@ -359,7 +414,11 @@ impl Checker<'_> {
     pub(crate) fn len(&mut self, expr: &mut Expr, scope: usize) -> Result<DataType, CompileError> {
         let expr_type = self.check(expr, scope)?;
         match self.resolve(&expr_type, scope, expr.span())? {
-            DataType::Str | DataType::List { .. } | DataType::Map { .. } => Ok(DataType::Int),
+            DataType::Str
+            | DataType::List { .. }
+            | DataType::Map { .. }
+            | DataType::Set { .. }
+            | DataType::Range => Ok(DataType::Int),
             _ => Err(CompileError::typecheck(
                 &format!("len() requires Str, List, or Map argument, found {expr_type}"),
                 expr.span(),
@@ -416,6 +475,11 @@ impl Expr {
     /// `Some("list")` / `Some("map")` for an empty collection literal.
     fn is_empty_collection(&self) -> Option<&'static str> {
         match self {
+            Expr::UnaryExpr {
+                op: Operator::ToSet,
+                expr,
+                ..
+            } if expr.is_empty_collection() == Some("list") => Some("set"),
             Expr::ListLiteral { data, .. } if data.is_empty() => Some("list"),
             Expr::MapLiteral { data, .. } if data.is_empty() => Some("map"),
             _ => None,
@@ -426,6 +490,16 @@ impl Expr {
     /// Returns `false` if the annotation is not a collection of that kind.
     fn seed_empty_collection(&mut self, annotation: &DataType) -> bool {
         match (self, annotation) {
+            (
+                Expr::UnaryExpr {
+                    op: Operator::ToSet,
+                    expr,
+                    ..
+                },
+                DataType::Set { element_type },
+            ) => expr.seed_empty_collection(&DataType::List {
+                element_type: element_type.clone(),
+            }),
             (Expr::ListLiteral { data_type, .. }, DataType::List { element_type }) => {
                 *data_type = (**element_type).clone();
                 true

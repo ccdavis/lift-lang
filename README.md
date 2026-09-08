@@ -9,6 +9,13 @@ single-pass type checker) feeds all three.
 
 ## The language
 
+Sets, compile-time integer constraints, collection traversal and immutable
+builders are described in [Sets and constraints](docs/SETS_AND_CONSTRAINTS.md).
+For example, `type Digit = Int in (0..9)` declares a checked integer domain;
+`x in Digit` tests membership and `Digit difference 5..9` is a set expression.
+[Enums and exhaustive matching](docs/ENUMS.md) describes nominal variants with
+payloads.
+
 Lift is made of expressions. Type definitions and function definitions are
 expressions too: they evaluate to `Unit` and add their definition to the
 enclosing scope. A function body is a block, and a block's value is its last
@@ -34,10 +41,10 @@ bound with `let`, passed to and returned from functions, and they capture the
 immutable bindings around them.
 
 ```lift
-let cube = Lambda(input: Int): Int {
-    input * input * input
+let cube = Lambda(value: Int): Int {
+    value * value * value
 };
-function apply(f: Fn(Int): Int, value: Int): Int { f(v: value) };
+function apply(f: Fn(value: Int): Int, value: Int): Int { f(value: value) };
 output(apply(f: cube, value: 4))
 ```
 
@@ -49,6 +56,14 @@ Type definitions create aliases (`type Age = Int`) and structs
 (`type Point = struct(x: Int, y: Int)`); methods can be defined on either, on
 the built-in types, and are called with dot syntax or as a plain function
 with `self:` — the two forms are interchangeable.
+
+Nominal enums may carry data, and `match` is checked for exact exhaustiveness:
+
+```lift
+type Result = enum(Ok(value: Int), Error(message: Str));
+let result = Result.Ok(value: 42);
+output(match result { Ok(n) => n, Error(message) => 0 })
+```
 
 ```lift
 type Html = Str;

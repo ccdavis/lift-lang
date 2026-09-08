@@ -217,6 +217,7 @@ unsafe fn format_value_inline(out: &mut StdoutLock<'_>, val: i64, type_tag: i8) 
             TYPE_LIST => format_list_inline(out, val as *const LiftList),
             TYPE_MAP => format_map_inline(out, val as *const LiftMap),
             TYPE_RANGE => format_range_inline(out, val as *const LiftRange),
+            super::TYPE_SET => write!(out, "{}", (*(val as *const super::LiftSet)).value),
             TYPE_STRUCT => format_struct_inline(out, val as *const LiftStruct),
             _ => write!(out, "{}", val),
         }

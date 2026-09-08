@@ -106,12 +106,12 @@ fn arguments_bind_by_name_whatever_their_order() {
 #[test]
 fn closures_from_a_factory_keep_separate_captures() {
     let src = "
-        function make_adder(n: Int): Fn(Int): Int {
-            Lambda (x: Int): Int { x + n }
+        function make_adder(n: Int): Fn(value: Int): Int {
+            Lambda (value: Int): Int { value + n }
         };
         let add1 = make_adder(n: 1);
         let add10 = make_adder(n: 10);
-        [add1(x: 5), add10(x: 5), add1(x: 100)]";
+        [add1(value: 5), add10(value: 5), add1(value: 100)]";
     assert_eq!(
         eval(src),
         Value::list(vec![Value::Int(6), Value::Int(15), Value::Int(101)])
@@ -131,22 +131,22 @@ fn closure_sees_the_frame_it_was_created_in_not_the_callers() {
 #[test]
 fn named_function_as_a_value() {
     let src = "
-        function double(n: Int): Int { n * 2 };
-        function apply(f: Fn(Int): Int, x: Int): Int { f(n: x) };
+        function double(value: Int): Int { value * 2 };
+        function apply(f: Fn(value: Int): Int, x: Int): Int { f(value: x) };
         let g = double;
-        apply(f: g, x: 21) + g(n: 1)";
+        apply(f: g, x: 21) + g(value: 1)";
     assert_eq!(eval(src), Value::Int(44));
 }
 
 #[test]
-fn calls_through_a_function_value_are_positional() {
-    // The argument names at the call site are ignored: `Fn` types carry
-    // none (docs/SEMANTICS.md).
+fn calls_through_a_function_value_bind_by_label() {
+    // Source order differs from declaration order; labels determine the ABI
+    // positions for indirect calls just as they do for direct calls.
     let src = "
-        function sub(a: Int, b: Int): Int { a - b };
-        function apply(f: Fn(Int, Int): Int): Int { f(b: 10, a: 1) };
+        function sub(left: Int, right: Int): Int { left - right };
+        function apply(f: Fn(left: Int, right: Int): Int): Int { f(right: 10, left: 1) };
         apply(f: sub)";
-    assert_eq!(eval(src), Value::Int(9));
+    assert_eq!(eval(src), Value::Int(-9));
 }
 
 #[test]
@@ -348,7 +348,7 @@ fn output_prints_values_before_a_failing_argument() {
 fn function_values_display_their_type() {
     assert_eq!(
         eval("function f(a: Int, b: Str): Bool { true }; f").to_string(),
-        "<fn(Int, Str): Bool>"
+        "<fn(a: Int, b: Str): Bool>"
     );
 }
 

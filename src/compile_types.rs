@@ -11,10 +11,12 @@ pub fn is_heap_type(data_type: &DataType) -> bool {
     matches!(
         data_type,
         DataType::Str
+            | DataType::Set { .. }
             | DataType::List { .. }
             | DataType::Map { .. }
             | DataType::Range
             | DataType::Struct(_)
+            | DataType::Enum(_)
             | DataType::Fn { .. }
     )
 }

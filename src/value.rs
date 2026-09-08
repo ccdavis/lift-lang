@@ -22,6 +22,7 @@ use crate::syntax::{BuiltinMethod, Function, KeyData, LiteralData, Operator};
 /// A runtime value.
 #[derive(Clone, Debug)]
 pub enum Value {
+    Set(Rc<crate::sets::SetValue>),
     Int(i64),
     Flt(f64),
     Bool(bool),
@@ -236,6 +237,7 @@ impl Value {
     /// The name of this value's kind, for messages.
     pub fn kind(&self) -> &'static str {
         match self {
+            Value::Set(_) => "Set",
             Value::Int(_) => "Int",
             Value::Flt(_) => "Flt",
             Value::Bool(_) => "Bool",
@@ -258,6 +260,7 @@ impl Value {
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Value::Set(s) => write!(f, "{s}"),
             Value::Int(i) => write!(f, "{i}"),
             Value::Flt(x) => write!(f, "{x}"),
             Value::Bool(b) => write!(f, "{b}"),
@@ -305,7 +308,7 @@ impl fmt::Display for Value {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write!(f, "{}", param.data_type)?;
+                    write!(f, "{}: {}", param.name, param.data_type)?;
                 }
                 write!(f, "): {}>", closure.func.return_type)
             }
@@ -323,6 +326,7 @@ impl fmt::Display for Value {
 /// only if they are the same closure.
 pub fn equals(a: &Value, b: &Value) -> bool {
     match (a, b) {
+        (Value::Set(a), Value::Set(b)) => a == b,
         (Value::Int(x), Value::Int(y)) => x == y,
         (Value::Flt(x), Value::Flt(y)) => x == y,
         (Value::Int(x), Value::Flt(y)) => (*x as f64) == *y,
@@ -352,7 +356,12 @@ pub fn equals(a: &Value, b: &Value) -> bool {
                         .is_some_and(|(_, q)| equals(p, q))
                 })
         }
-        (Value::Range(s1, e1), Value::Range(s2, e2)) => s1 == s2 && e1 == e2,
+        (Value::Range(s1, e1), Value::Range(s2, e2)) => {
+            crate::sets::IntSet::interval(*s1, *e1) == crate::sets::IntSet::interval(*s2, *e2)
+        }
+        (Value::Range(a, b), Value::Set(s)) | (Value::Set(s), Value::Range(a, b)) => {
+            matches!(&**s, crate::sets::SetValue::Int(s) if *s == crate::sets::IntSet::interval(*a,*b))
+        }
         (Value::Fn(x), Value::Fn(y)) => Rc::ptr_eq(x, y),
         (Value::Unit, Value::Unit) => true,
         _ => false,
@@ -374,6 +383,44 @@ impl PartialEq for Value {
 /// Integer arithmetic wraps; integer division by zero is an error; `Int` and
 /// `Flt` mix in arithmetic and ordering, giving `Flt`.
 pub fn binary_op(op: &Operator, left: &Value, right: &Value) -> Result<Value, String> {
+    if matches!(
+        op,
+        Operator::Union | Operator::Intersection | Operator::Difference | Operator::Subset
+    ) {
+        let borrow = |v: &Value| -> Result<std::borrow::Cow<'_, crate::sets::SetValue>, String> {
+            Ok(std::borrow::Cow::Owned(to_set(v, None)?))
+        };
+        let a = if let Value::Set(s) = left {
+            std::borrow::Cow::Borrowed(&**s)
+        } else {
+            borrow(left)?
+        };
+        let b = if let Value::Set(s) = right {
+            std::borrow::Cow::Borrowed(&**s)
+        } else {
+            borrow(right)?
+        };
+        return if matches!(op, Operator::Subset) {
+            Ok(Value::Bool(a.is_subset(&b)?))
+        } else {
+            Ok(Value::Set(Rc::new(a.algebra(&b, op)?)))
+        };
+    }
+    if matches!(op, Operator::In | Operator::NotIn) {
+        let found = match right {
+            Value::List(xs) => xs.contains(left),
+            Value::Map(m) => left.to_key().is_some_and(|k| m.contains_key(&k)),
+            Value::Range(a, b) => matches!(left, Value::Int(n) if a <= n && n <= b),
+            Value::Set(s) => match (&**s, left) {
+                (crate::sets::SetValue::Int(s), Value::Int(n)) => s.contains(*n),
+                (crate::sets::SetValue::Str(s), Value::Str(n)) => s.contains(n.as_ref()),
+                (crate::sets::SetValue::Bool(s), Value::Bool(n)) => s.contains(n),
+                _ => false,
+            },
+            _ => return Err("membership requires a collection".into()),
+        };
+        return Ok(Value::Bool(found != matches!(op, Operator::NotIn)));
+    }
     use Operator::{Add, Div, Eq, Gt, Gte, Lt, Lte, Mul, Neq, Sub};
     use Value::{Bool, Flt, Int, Str};
     let value = match (op, left, right) {
@@ -466,6 +513,8 @@ pub fn index(container: &Value, key: &Value) -> Result<Value, String> {
 /// `len(x)`: characters of a string, elements of a list, entries of a map.
 pub fn len(value: &Value) -> Result<i64, String> {
     match value {
+        Value::Set(s) => s.len(),
+        Value::Range(a, b) => crate::sets::IntSet::interval(*a, *b).len(),
         Value::Str(s) => Ok(s.chars().count() as i64),
         Value::List(items) => Ok(items.len() as i64),
         Value::Map(entries) => Ok(entries.len() as i64),
@@ -473,6 +522,44 @@ pub fn len(value: &Value) -> Result<i64, String> {
             "internal error: len() requires a string, list, or map, got {}",
             other.kind()
         )),
+    }
+}
+
+pub(crate) fn to_set(
+    value: &Value,
+    element: Option<&crate::syntax::DataType>,
+) -> Result<crate::sets::SetValue, String> {
+    use crate::sets::{IntSet, SetValue};
+    match value {
+        Value::Set(s) => Ok((**s).clone()),
+        Value::Range(a, b) => Ok(SetValue::Int(IntSet::interval(*a, *b))),
+        Value::List(xs) => {
+            let mut s = match xs.first() {
+                Some(Value::Str(_)) => SetValue::Str(Default::default()),
+                Some(Value::Bool(_)) => SetValue::Bool(Default::default()),
+                None if matches!(element, Some(crate::syntax::DataType::Str)) => {
+                    SetValue::Str(Default::default())
+                }
+                None if matches!(element, Some(crate::syntax::DataType::Bool)) => {
+                    SetValue::Bool(Default::default())
+                }
+                _ => SetValue::Int(IntSet::default()),
+            };
+            for v in xs.iter() {
+                match (&mut s, v) {
+                    (SetValue::Int(s), Value::Int(n)) => *s = s.union(&IntSet::interval(*n, *n)),
+                    (SetValue::Str(s), Value::Str(n)) => {
+                        s.insert(n.to_string());
+                    }
+                    (SetValue::Bool(s), Value::Bool(n)) => {
+                        s.insert(*n);
+                    }
+                    _ => return Err("unsupported set member type".into()),
+                }
+            }
+            Ok(s)
+        }
+        _ => Err("set requires a list, range or set".into()),
     }
 }
 
@@ -565,6 +652,34 @@ pub fn execute_builtin(
             Ok(parts.join(separator).into())
         }
         ListIsEmpty => Ok(Value::Bool(list_receiver(receiver, "is_empty")?.is_empty())),
+        ListAppend => {
+            let mut xs = list_receiver(receiver, "append")?.clone();
+            xs.push(one_arg(args, "append")?.clone());
+            Ok(Value::list(xs))
+        }
+        ListConcat => {
+            let mut xs = list_receiver(receiver, "concat")?.clone();
+            xs.extend(
+                list_receiver(one_arg(args, "concat")?, "concat")?
+                    .iter()
+                    .cloned(),
+            );
+            Ok(Value::list(xs))
+        }
+        ListUpdated => {
+            let mut xs = list_receiver(receiver, "updated")?.clone();
+            let Value::Int(i) = args[0] else {
+                return Err("updated index must be Int".into());
+            };
+            if i < 0 || i as usize >= xs.len() {
+                return Err(format!(
+                    "Index {i} out of bounds for list of length {}",
+                    xs.len()
+                ));
+            }
+            xs[i as usize] = args[1].clone();
+            Ok(Value::list(xs))
+        }
 
         MapKeys => Ok(Value::list(
             map_receiver(receiver, "keys")?
@@ -586,6 +701,18 @@ pub fn execute_builtin(
             Ok(Value::Bool(entries.contains_key(&key)))
         }
         MapIsEmpty => Ok(Value::Bool(map_receiver(receiver, "is_empty")?.is_empty())),
+        MapWith | MapWithout => {
+            let mut entries = map_receiver(receiver, "with/without")?.clone();
+            let key = args[0]
+                .to_key()
+                .ok_or_else(|| "invalid map key".to_string())?;
+            if matches!(method, MapWith) {
+                entries.insert(key, args[1].clone());
+            } else {
+                entries.remove(&key);
+            }
+            Ok(Value::Map(Rc::new(entries)))
+        }
     }
 }
 

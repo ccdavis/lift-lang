@@ -27,6 +27,8 @@ the constructs is fixed in [SEMANTICS.md](SEMANTICS.md).
               | <len-call>
               | <if-expression>
               | <while-loop>
+              | <for-loop>
+              | <match-expression>
               | <let-binding>
               | <function-definition>
               | <lambda>
@@ -56,26 +58,40 @@ it — `1 + (if c { 1 } else { 2 })`, `i < (len(xs))`.
 ```bnf
 <type> ::= "Int" | "Flt" | "Str" | "Bool" | "Unit" | "Range"
          | "List" "of" <type>
+         | "Set" "of" <type>
+         | "Int" "in" "(" <expression> ")"
          | "Map" "of" <type> "to" <type>
-         | "Fn" "(" [ <type> { "," <type> } ] ")" ":" <type>
-         | <identifier>                      /* a struct or alias name */
+         | "Fn" "(" [ <fn-type-parameter> { "," <fn-type-parameter> } ] ")" ":" <type>
+         | <identifier>                      /* a struct, enum or alias name */
 
 <type-definition> ::= "type" <identifier> "=" <type>
                     | "type" <identifier> "=" "struct" "(" [ <parameter> { "," <parameter> } ] ")"
+                    | "type" <identifier> "=" "enum" "(" <enum-variant> { "," <enum-variant> } ")"
+
+<enum-variant> ::= <identifier> "(" [ <parameter> { "," <parameter> } ] ")"
+<fn-type-parameter> ::= <identifier> ":" <type>
 ```
 
 `type Name = T` declares an alias; `type Name = struct(...)` declares a
-nominal struct type (a struct with the same fields under another name is a
-different type). Map key types are restricted to `Int`, `Str` and `Bool` by
+nominal product type, and `type Name = enum(...)` a nominal sum type. Structs
+or enums declared separately are different types even when their shapes
+match. Map key types are restricted to `Int`, `Str` and `Bool` by
 the checker. A `Range` value is written with `..` (below) and has type
-`Range`; a function type `Fn(Int, Str): Bool` lists parameter types only.
+`Range`. Function types retain their call labels, as in
+`Fn(left: Int, right: Str): Bool`. Labels are part of compatibility, not only
+documentation: a function with labels `(x, y)` does not satisfy this type.
+
+`Set of T` currently supports Int, Str, Bool and their aliases/constraints.
+`Int in (e)` requires a statically known integer domain. See
+[SETS_AND_CONSTRAINTS.md](SETS_AND_CONSTRAINTS.md) for the proof rules.
 
 ```lift
 type Age = Int;
 type Names = List of Str;
 type Registry = Map of Str to Age;
 type Point = struct(x: Int, y: Int);
-type Op = Fn(Int, Int): Int;
+type Result = enum(Ok(value: Int), Error(message: Str));
+type Op = Fn(left: Int, right: Int): Int;
 ```
 
 ---
@@ -113,12 +129,28 @@ count := count + 1
               | "else" <block>
 
 <while-loop> ::= "while" <expression> <block>
+<for-loop> ::= "for" <identifier> "in" <expression> <block>
+<match-expression> ::= "match" <expression> "{" <match-arm> { "," <match-arm> } "}"
+<match-arm> ::= <identifier> "(" [ <identifier> { "," <identifier> } ] ")" "=>" <statement>
 ```
 
 The condition is an `<expression>` (an operator expression: it may not itself
 be a bare `let`, `if`, block, etc.). `else if` is parsed as an `if` nested in
 the `else`. An `if` without `else` has type `Unit`, and its branch must be
 `Unit` too. `while` always has type `Unit`.
+
+`for` traverses a List, Set, Range, or a Map's keys and has type Unit. The
+source is evaluated once and the immutable binding is fresh each iteration.
+
+`match` accepts an enum value and is itself an expression. It must contain
+every variant exactly once. Bindings correspond positionally to the variant's
+declared payload fields and are immutable within that arm.
+
+```lift
+type Result = enum(Ok(value: Int), Error(message: Str));
+let result = Result.Ok(value: 42);
+output(match result { Ok(n) => n, Error(message) => 0 })
+```
 
 ```lift
 let score = 85;  let ready = true;  let var i = 0;  let n = 3;
@@ -165,18 +197,19 @@ let square = Lambda(n: Int): Int { n * n }
 ### Calls
 
 ```bnf
-<call> ::= <identifier> "(" [ <keyword-arg> { "," <keyword-arg> } ] ")"
+<call> ::= <postfix> "(" [ <keyword-arg> { "," <keyword-arg> } ] ")"
 
 <keyword-arg> ::= <identifier> ":" <statement>
 ```
 
 Every argument is written `name: value`. For a named function or method the
-names are matched to the parameters (unknown, duplicate and missing names
-are errors, order is free); for a call through an `Fn`-typed variable or
-parameter the names are ignored and arguments bind by position. A call target
-is always a single identifier: `xs[0](...)` and `f()(...)` do not parse. The
+labels are matched to the parameters (unknown, duplicate and missing labels
+are errors, order is free). Calls through an `Fn`-typed variable or parameter
+use the labels stored in the function type as well. A call target
+may be a function-valued expression: `xs[0](...)` and `f()(...)` work. The
 same syntax builds a struct value when the identifier names a struct type;
-the checker tells the two apart.
+the checker tells the two apart. Enum variants are constructed with a
+qualified name: `Result.Ok(value: 1)` or `Option.None()`.
 
 ```lift
 function add(x: Int, y: Int): Int { x + y };
@@ -201,7 +234,7 @@ output(add(y: 3, x: 5), Point(x: 1, y: 2), square(n: 4))
 
 `output` prints its arguments separated by single spaces (strings in single
 quotes) followed by a newline, and has type `Unit`; `output()` prints an
-empty line. `len` accepts a `Str` (characters), a `List` or a `Map` and has
+empty line. `len` accepts a `Str` (characters), List, Map, Set or Range and has
 type `Int`. Both are keywords, so they are statement-level forms — see the
 note under *Program structure*.
 
@@ -218,14 +251,17 @@ The operator grammar, lowest precedence first.
 <logic-and>  ::= <logic-not> { "and" <logic-not> }
 <logic-not>  ::= "not" <logic-not> | <equality>
 <equality>   ::= <comparison> { ( "=" | "<>" ) <comparison> }
-<comparison> ::= <range> { ( ">" | ">=" | "<" | "<=" ) <range> }
+<comparison> ::= <set-union> { ( ">" | ">=" | "<" | "<=" | "in" | "not" "in" | "subset" ) <set-union> }
+<set-union> ::= <set-intersection> { ( "union" | "difference" ) <set-intersection> }
+<set-intersection> ::= <range> { "intersection" <range> }
 <range>      ::= <arithmetic> [ ".." <arithmetic> ]
 <arithmetic> ::= <term> { ( "+" | "-" ) <term> }
 <term>       ::= <unary> { ( "*" | "/" ) <unary> }
-<unary>      ::= "-" <unary> | <postfix>
+<unary>      ::= "-" <unary> | "set" <unary> | <postfix>
 
 <postfix> ::= <atom> { <postfix-op> }
 <postfix-op> ::= "[" <statement> "]"                                   /* indexing */
+               | "(" [ <keyword-arg> { "," <keyword-arg> } ] ")"       /* call */
                | "." <identifier> "(" [ <keyword-arg> { "," <keyword-arg> } ] ")"   /* method call */
                | "." <identifier>                                      /* field access */
 
@@ -233,7 +269,6 @@ The operator grammar, lowest precedence first.
          | <literal>
          | <list-literal>
          | <map-literal>
-         | <call>
          | <identifier>
 ```
 
@@ -321,10 +356,11 @@ Every literal keyword of the grammar is reserved and cannot be used as an
 identifier, a method name or a field name:
 
 ```
-and     Bool    cpy     else    false   Flt     Fn      function
-if      Int     Lambda  len     let     List    Map     not
+and     Bool    cpy     else    enum    false   Flt     Fn      function
+if      Int     Lambda  len     let     List    Map     match   not
 of      or      output  Range   Str     struct  to      true
 type    Unit    var     while
+Set     set     in      for     union   intersection  difference  subset
 ```
 
 ---
@@ -340,12 +376,14 @@ From lowest to highest:
 | 3 | `and` | left |
 | 4 | `not` | prefix |
 | 5 | `=` `<>` | left |
-| 6 | `<` `<=` `>` `>=` | left |
-| 7 | `..` | none |
-| 8 | `+` `-` | left |
-| 9 | `*` `/` | left |
-| 10 | unary `-` | prefix |
-| 11 | `[ ]` `.field` `.method( )` | postfix |
+| 6 | `<` `<=` `>` `>=` `in` `not in` `subset` | left |
+| 7 | `union` `difference` | left |
+| 8 | `intersection` | left |
+| 9 | `..` | none |
+| 10 | `+` `-` | left |
+| 11 | `*` `/` | left |
+| 12 | unary `-`, `set` | prefix |
+| 13 | `[ ]` `.field` `.method( )` `( )` | postfix |
 
 ---
 

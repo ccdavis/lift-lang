@@ -15,12 +15,15 @@ const PREC = {
   or: 1,
   and: 2,
   not: 3,
-  compare: 4,
-  add: 5,
-  mul: 6,
-  range: 7,
-  unary: 8,
-  postfix: 9,
+  equality: 4,
+  compare: 5,
+  union: 6,
+  intersection: 7,
+  range: 8,
+  add: 9,
+  mul: 10,
+  unary: 11,
+  postfix: 12,
 };
 
 module.exports = grammar({
@@ -42,6 +45,9 @@ module.exports = grammar({
       $.let_expression,
       $.if_expression,
       $.while_expression,
+      $.for_expression,
+      $.match_expression,
+      $.set_expression,
       $.lambda_expression,
       $.assignment,
       $.output_expression,
@@ -113,6 +119,25 @@ module.exports = grammar({
       field('body', $.block),
     ),
 
+    for_expression: $ => seq('for', field('name', $.identifier), 'in', field('source', $._expression), field('body', $.block)),
+
+    match_expression: $ => seq(
+      'match',
+      field('value', $._expression),
+      '{',
+      sepBy(',', $.match_arm),
+      '}',
+    ),
+    match_arm: $ => seq(
+      field('variant', $.identifier),
+      '(',
+      sepBy(',', field('binding', $.identifier)),
+      ')',
+      '=>',
+      field('body', $._expression),
+    ),
+    set_expression: $ => prec(PREC.unary, seq('set', $._expression)),
+
     // ---- assignment -------------------------------------------------------
     assignment: $ => seq(
       field('target', choice($.identifier, $.field_access)),
@@ -128,7 +153,9 @@ module.exports = grammar({
     binary_expression: $ => {
       const table = [
         ['or', PREC.or], ['and', PREC.and],
-        ['=', PREC.compare], ['<>', PREC.compare],
+        ['=', PREC.equality], ['<>', PREC.equality],
+        ['in', PREC.compare], [seq('not', 'in'), PREC.compare], ['subset', PREC.compare],
+        ['union', PREC.union], ['difference', PREC.union], ['intersection', PREC.intersection],
         ['<', PREC.compare], ['>', PREC.compare],
         ['<=', PREC.compare], ['>=', PREC.compare],
         ['+', PREC.add], ['-', PREC.add],
@@ -168,7 +195,7 @@ module.exports = grammar({
       ']',
     )),
 
-    method_call: $ => prec(PREC.postfix, seq(
+    method_call: $ => prec(PREC.postfix + 1, seq(
       field('object', $._postfix),
       '.',
       field('method', $.identifier),
@@ -182,7 +209,7 @@ module.exports = grammar({
     )),
 
     call_expression: $ => prec(PREC.postfix, seq(
-      field('function', $.identifier),
+      field('function', $._postfix),
       $.argument_list,
     )),
 
@@ -214,30 +241,42 @@ module.exports = grammar({
     _type_rhs: $ => choice(
       $._type,
       $.struct_type,
+      $.enum_type,
     ),
 
     struct_type: $ => seq('struct', '(', sepBy(',', $.parameter), ')'),
+    enum_type: $ => seq('enum', '(', sepBy(',', $.enum_variant), ')'),
+    enum_variant: $ => seq(field('name', $.identifier), '(', sepBy(',', $.parameter), ')'),
 
     _type: $ => choice(
       $.primitive_type,
       $.list_type,
+      $.set_type,
+      $.constrained_integer_type,
       $.map_type,
       $.function_type,
       $.type_reference,
     ),
 
-    // Function type for higher-order functions, e.g. `Fn(Int): Int`.
+    // Function type labels are part of its call interface.
     function_type: $ => seq(
       'Fn',
       '(',
-      sepBy(',', $._type),
+      sepBy(',', $.function_type_parameter),
       ')',
       ':',
       field('return_type', $._type),
     ),
+    function_type_parameter: $ => seq(
+      field('name', $.identifier),
+      ':',
+      field('type', $._type),
+    ),
 
     primitive_type: $ => choice('Int', 'Flt', 'Str', 'Bool', 'Unit', 'Range'),
     list_type: $ => seq('List', 'of', $._type),
+    set_type: $ => seq('Set', 'of', $._type),
+    constrained_integer_type: $ => prec(1, seq('Int', 'in', '(', $._expression, ')')),
     map_type: $ => seq('Map', 'of', $._type, 'to', $._type),
 
     // A reference to a user-defined type, e.g. `Person`. Wraps an identifier

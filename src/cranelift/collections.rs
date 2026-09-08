@@ -128,10 +128,19 @@ impl<M: Module> FnCtx<'_, '_, M> {
     pub(super) fn compile_len(&mut self, expr: &Expr, span: Span) -> Result<Operand, CompileError> {
         let operand = self.compile_value(expr, "the argument of len")?;
         let v = self.value_of(&operand, span, "argument of len")?;
+        if matches!(operand.ty, DataType::Range) {
+            let set = self.as_set(&operand, span)?;
+            let sv = self.value_of(&set, span, "range set")?;
+            let n = self.call_rt_value(Rt::SetLen, &[sv], span)?;
+            self.release_owned(&set)?;
+            self.release_owned(&operand)?;
+            return Ok(Operand::owned(n, DataType::Int));
+        }
         let len_fn = match &operand.ty {
             DataType::Str => Rt::StrLen,
             DataType::List { .. } => Rt::ListLen,
             DataType::Map { .. } => Rt::MapLen,
+            DataType::Set { .. } => Rt::SetLen,
             other => return self.fail(expr.span(), format!("len() is not defined for {other}")),
         };
         let n = self.call_rt_value(len_fn, &[v], span)?;
@@ -232,6 +241,26 @@ impl<M: Module> FnCtx<'_, '_, M> {
                 let item = self.pack_runtime_value(item, &elem);
                 self.bool_call(Rt::ListContains, &[r, item], span)?
             }
+            BuiltinMethod::ListAppend => {
+                let item = arg(0, self)?;
+                let item = self.pack_runtime_value(item, &element_type(self)?);
+                self.owned_call(Rt::ListAppend, &[r, item], receiver.ty.clone(), span)?
+            }
+            BuiltinMethod::ListConcat => {
+                let other = arg(0, self)?;
+                self.owned_call(Rt::ListConcat, &[r, other], receiver.ty.clone(), span)?
+            }
+            BuiltinMethod::ListUpdated => {
+                let index = arg(0, self)?;
+                let item = arg(1, self)?;
+                let item = self.pack_runtime_value(item, &element_type(self)?);
+                self.owned_call(
+                    Rt::ListUpdated,
+                    &[r, index, item],
+                    receiver.ty.clone(),
+                    span,
+                )?
+            }
             BuiltinMethod::ListSlice => {
                 let (start, end) = (arg(0, self)?, arg(1, self)?);
                 self.owned_call(Rt::ListSlice, &[r, start, end], receiver.ty.clone(), span)?
@@ -256,6 +285,16 @@ impl<M: Module> FnCtx<'_, '_, M> {
             BuiltinMethod::MapContainsKey => {
                 let key = arg(0, self)?;
                 self.bool_call(Rt::MapContainsKey, &[r, key], span)?
+            }
+            BuiltinMethod::MapWith => {
+                let key = arg(0, self)?;
+                let value = arg(1, self)?;
+                let value = self.pack_runtime_value(value, &map_types(self)?.1);
+                self.owned_call(Rt::MapWith, &[r, key, value], receiver.ty.clone(), span)?
+            }
+            BuiltinMethod::MapWithout => {
+                let key = arg(0, self)?;
+                self.owned_call(Rt::MapWithout, &[r, key], receiver.ty.clone(), span)?
             }
             BuiltinMethod::MapIsEmpty => self.bool_call(Rt::MapIsEmpty, &[r], span)?,
         };

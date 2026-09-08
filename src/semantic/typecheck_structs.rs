@@ -65,11 +65,11 @@ impl Checker<'_> {
                     field.value.span(),
                 ));
             }
-            self.compatible(
+            self.compatible_value(
                 &declared.data_type,
                 value_type,
                 scope,
-                field.value.span(),
+                &field.value,
                 &format!(
                     "type mismatch for field '{}' of struct '{type_name}'",
                     field.name
@@ -209,11 +209,11 @@ impl Checker<'_> {
                 value.span(),
             ));
         }
-        self.compatible(
+        self.compatible_value(
             &field_type,
             &value_type,
             scope,
-            value.span(),
+            value,
             &format!("cannot assign to field '{field_name}'"),
         )?;
         Ok(DataType::Unit)

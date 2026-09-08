@@ -118,7 +118,10 @@ pub unsafe extern "C" fn lift_range_eq(a: *const LiftRange, b: *const LiftRange)
     }
     // SAFETY: non-null live ranges (contract).
     let (r1, r2) = unsafe { (&*a, &*b) };
-    i8::from(r1.start == r2.start && r1.end == r2.end)
+    i8::from(
+        crate::sets::IntSet::interval(r1.start, r1.end)
+            == crate::sets::IntSet::interval(r2.start, r2.end),
+    )
 }
 
 /// Print a range as `start..end ` (with the trailing space `output` uses

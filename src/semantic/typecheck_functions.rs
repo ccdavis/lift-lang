@@ -5,15 +5,14 @@
 //! (by dot syntax or UFCS, where the receiver is the argument named `self`)
 //! binds each argument to the parameter of that name: unknown, duplicate and
 //! missing names are errors, and each argument is checked against *its*
-//! parameter. A call through an `Fn`-typed value is positional, because an
-//! `Fn` type carries parameter types but no names; the argument names are
-//! ignored.
+//! parameter. `Fn` types retain the same labels, so calls through function
+//! values obey exactly the same rule.
 //!
 //! Built-in methods go through the same binding, with the receiver's element,
 //! key and value types substituted into their registered signatures.
 
 use super::symbol_processing::Signature;
-use super::typecheck::{result_span, Checker};
+use super::typecheck::Checker;
 use super::CompileError;
 use crate::symboltable::function_type;
 use crate::syntax::{DataType, Expr, Function, KeywordArg, Param, Span};
@@ -75,11 +74,11 @@ impl Checker<'_> {
                     arg.value.span(),
                 ));
             }
-            self.compatible(
+            self.compatible_value(
                 &param.data_type,
                 arg_type,
                 scope,
-                arg.value.span(),
+                &arg.value,
                 &format!("type mismatch for argument '{}' of {callee}", arg.name),
             )?;
         }
@@ -102,56 +101,37 @@ impl Checker<'_> {
         }
     }
 
-    /// A call through a value of type `fn_type` (`Fn(...)`): positional, since
-    /// the type carries no parameter names.
+    /// A call through a value of type `fn_type` (`Fn(...)`), using the labels
+    /// carried by that type.
     #[allow(clippy::too_many_arguments)]
-    fn bind_positional(
+    fn bind_function_value(
         &self,
         fn_name: &str,
         fn_type: &DataType,
-        param_types: &[DataType],
+        params: &[crate::syntax::FnTypeParam],
         args: &[KeywordArg],
         arg_types: &[DataType],
         call_span: Span,
         scope: usize,
     ) -> Result<(), CompileError> {
-        if args.len() != param_types.len() {
-            let plural = if param_types.len() == 1 { "" } else { "s" };
-            return Err(CompileError::structure(
-                &format!(
-                    "function value '{fn_name}' of type {fn_type} takes {} argument{plural}, \
-                     got {}; calls through a function value are positional",
-                    param_types.len(),
-                    args.len()
-                ),
-                call_span,
-            ));
-        }
-        for (position, ((arg, arg_type), param_type)) in
-            args.iter().zip(arg_types).zip(param_types).enumerate()
-        {
-            if matches!(arg_type, DataType::Unit) {
-                return Err(CompileError::typecheck(
-                    &format!(
-                        "argument {} in call through function value '{fn_name}' \
-                         has no value (type Unit)",
-                        position + 1
-                    ),
-                    arg.value.span(),
-                ));
-            }
-            self.compatible(
-                param_type,
-                arg_type,
-                scope,
-                arg.value.span(),
-                &format!(
-                    "type mismatch for argument {} in call through function value '{fn_name}'",
-                    position + 1
-                ),
-            )?;
-        }
-        Ok(())
+        let declared: Vec<Param> = params
+            .iter()
+            .map(|p| Param {
+                name: p.name.clone(),
+                data_type: p.data_type.clone(),
+                index: (0, 0),
+                copy: false,
+                span: Span::NONE,
+            })
+            .collect();
+        self.bind_arguments(
+            &format!("function value '{fn_name}' of type {fn_type}"),
+            &declared,
+            args,
+            arg_types,
+            call_span,
+            scope,
+        )
     }
 
     /// `f(x: 1)` — a call by name. It is one of: a struct literal (the name
@@ -248,7 +228,9 @@ impl Checker<'_> {
                 params,
                 return_type,
             } => {
-                self.bind_positional(fn_name, &var_type, &params, args, &arg_types, span, scope)?;
+                self.bind_function_value(
+                    fn_name, &var_type, &params, args, &arg_types, span, scope,
+                )?;
                 Ok(*return_type)
             }
             _ => Err(CompileError::typecheck(
@@ -341,11 +323,11 @@ impl Checker<'_> {
         }
 
         let body_type = self.in_lambda(env, &mut func.body)?;
-        self.compatible(
+        self.compatible_value(
             &func.return_type,
             &body_type,
             scope,
-            result_span(&func.body),
+            &func.body,
             "function body type does not match the declared return type",
         )?;
         Ok(function_type(func))

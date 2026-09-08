@@ -13,6 +13,44 @@ use cranelift_module::Module;
 static DIVISION_BY_ZERO: &[u8] = b"Division by zero\0";
 
 impl<M: Module> FnCtx<'_, '_, M> {
+    pub(super) fn compile_for(
+        &mut self,
+        source: &Expr,
+        body: &Expr,
+        index: (usize, usize),
+        element_type: &DataType,
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        let source = self.compile_value(source, "for source")?;
+        let value = self.value_of(&source, span, "for source")?;
+        let tag = self.type_tag(&source.ty, span)?;
+        let tag = self.builder.ins().iconst(types::I8, tag as i64);
+        let iter = self.call_rt_value(Rt::IterNew, &[value, tag], span)?;
+        self.release_owned(&source)?;
+        let header = self.builder.create_block();
+        let iteration = self.builder.create_block();
+        let end = self.builder.create_block();
+        self.builder.ins().jump(header, &[]);
+        self.builder.switch_to_block(header);
+        let more = self.call_rt_bool(Rt::IterNext, &[iter], span)?;
+        self.builder.ins().brif(more, iteration, &[], end, &[]);
+        self.builder.switch_to_block(iteration);
+        self.builder.seal_block(iteration);
+        self.push_frame();
+        let raw = self.call_rt_value(Rt::IterValue, &[iter], span)?;
+        let ty = self.resolve(element_type, span)?;
+        let member = self.unpack_runtime_value(raw, &ty);
+        self.declare_var(index, ty, member, false, span)?;
+        let result = self.compile(body)?;
+        self.release_owned(&result)?;
+        self.pop_frame()?;
+        self.builder.ins().jump(header, &[]);
+        self.builder.seal_block(header);
+        self.builder.switch_to_block(end);
+        self.builder.seal_block(end);
+        self.call_rt(Rt::IterRelease, &[iter]);
+        Ok(Operand::unit())
+    }
     /// A literal. String literals are interned in the runtime's immortal
     /// pool while compiling and referenced by address, so no code runs to
     /// create them; they are borrowed (retain and release are no-ops).
@@ -75,11 +113,80 @@ impl<M: Module> FnCtx<'_, '_, M> {
         let r = self.value_of(&rhs, span, "right operand")?;
 
         let structural_eq = Self::structural_eq_fn(&lhs.ty);
-        let result = if matches!(op, Operator::Range) {
+        let result = if matches!(
+            op,
+            Operator::Union | Operator::Intersection | Operator::Difference | Operator::Subset
+        ) {
+            let a = self.as_set(&lhs, span)?;
+            let b = self.as_set(&rhs, span)?;
+            let av = self.value_of(&a, span, "set")?;
+            let bv = self.value_of(&b, span, "set")?;
+            let out = if matches!(op, Operator::Subset) {
+                Operand::owned(
+                    self.call_rt_bool(Rt::SetSubset, &[av, bv], span)?,
+                    DataType::Bool,
+                )
+            } else {
+                let code = self.builder.ins().iconst(
+                    types::I8,
+                    match op {
+                        Operator::Union => 0,
+                        Operator::Intersection => 1,
+                        _ => 2,
+                    },
+                );
+                Operand::owned(
+                    self.call_rt_value(Rt::SetAlgebra, &[av, bv, code], span)?,
+                    a.ty.clone(),
+                )
+            };
+            self.release_owned(&a)?;
+            self.release_owned(&b)?;
+            out
+        } else if matches!(op, Operator::In | Operator::NotIn) {
+            let found = match &rhs.ty {
+                DataType::List { .. } => {
+                    let member = self.pack_runtime_value(l, &lhs.ty);
+                    self.call_rt_bool(Rt::ListContains, &[r, member], span)?
+                }
+                DataType::Map { .. } => self.call_rt_bool(Rt::MapContainsKey, &[r, l], span)?,
+                _ => {
+                    let set = self.as_set(&rhs, span)?;
+                    let sv = self.value_of(&set, span, "set")?;
+                    let found = self.call_rt_bool(Rt::SetContains, &[sv, l], span)?;
+                    self.release_owned(&set)?;
+                    found
+                }
+            };
+            Operand::owned(
+                self.bool_or_negation(found, matches!(op, Operator::NotIn)),
+                DataType::Bool,
+            )
+        } else if matches!(op, Operator::Eq | Operator::Neq)
+            && matches!(
+                (&lhs.ty, &rhs.ty),
+                (DataType::Range, DataType::Set { .. }) | (DataType::Set { .. }, DataType::Range)
+            )
+        {
+            let a = self.as_set(&lhs, span)?;
+            let b = self.as_set(&rhs, span)?;
+            let av = self.value_of(&a, span, "set")?;
+            let bv = self.value_of(&b, span, "set")?;
+            let eq = self.call_rt_bool(Rt::SetEq, &[av, bv], span)?;
+            let result = Operand::owned(
+                self.bool_or_negation(eq, matches!(op, Operator::Neq)),
+                DataType::Bool,
+            );
+            self.release_owned(&a)?;
+            self.release_owned(&b)?;
+            result
+        } else if matches!(op, Operator::Range) {
             let range = self.call_rt_value(Rt::RangeNew, &[l, r], span)?;
             Operand::owned(range, DataType::Range)
-        } else if matches!(op, Operator::Eq | Operator::Neq) && structural_eq.is_some() {
-            let eq = self.call_rt_bool(structural_eq.expect("checked"), &[l, r], span)?;
+        } else if let Some(eq_fn) =
+            structural_eq.filter(|_| matches!(op, Operator::Eq | Operator::Neq))
+        {
+            let eq = self.call_rt_bool(eq_fn, &[l, r], span)?;
             let v = self.bool_or_negation(eq, matches!(op, Operator::Neq));
             Operand::owned(v, DataType::Bool)
         } else if matches!(op, Operator::Eq | Operator::Neq)
@@ -128,7 +235,8 @@ impl<M: Module> FnCtx<'_, '_, M> {
             DataType::List { .. } => Rt::ListEq,
             DataType::Map { .. } => Rt::MapEq,
             DataType::Range => Rt::RangeEq,
-            DataType::Struct(_) => Rt::StructEq,
+            DataType::Set { .. } => Rt::SetEq,
+            DataType::Struct(_) | DataType::Enum(_) => Rt::StructEq,
             _ => return None,
         })
     }
@@ -304,6 +412,10 @@ impl<M: Module> FnCtx<'_, '_, M> {
         let operand = self.compile_value(expr, "the operand")?;
         let v = self.value_of(&operand, span, "operand")?;
         let result = match (op, &operand.ty) {
+            (Operator::ToSet, _) => {
+                let set = self.as_set(&operand, span)?;
+                self.make_owned(set)?
+            }
             (Operator::Not, _) => {
                 let c = self.builder.ins().icmp_imm(IntCC::Equal, v, 0);
                 let r = self.builder.ins().uextend(types::I64, c);
@@ -457,14 +569,18 @@ impl<M: Module> FnCtx<'_, '_, M> {
             }
             DataType::Str => self.call_rt(Rt::OutputStr, &[v]),
             DataType::Range => self.call_rt(Rt::OutputRange, &[v]),
+            DataType::Set { .. } => self.call_rt(Rt::OutputSet, &[v]),
             DataType::List { .. } => self.call_rt(Rt::OutputList, &[v]),
             DataType::Map { .. } => self.call_rt(Rt::OutputMap, &[v]),
-            DataType::Struct(_) => self.call_rt(Rt::OutputStruct, &[v]),
+            DataType::Struct(_) | DataType::Enum(_) => self.call_rt(Rt::OutputStruct, &[v]),
             DataType::Fn {
                 params,
                 return_type,
             } => {
-                let params: Vec<String> = params.iter().map(ToString::to_string).collect();
+                let params: Vec<String> = params
+                    .iter()
+                    .map(|p| format!("{}: {}", p.name, p.data_type))
+                    .collect();
                 let text = format!("<fn({}): {return_type}>", params.join(", "));
                 let ptr = self.string_literal(&text, span)?;
                 self.call_rt(Rt::OutputText, &[ptr])
@@ -474,5 +590,30 @@ impl<M: Module> FnCtx<'_, '_, M> {
             }
         };
         Ok(())
+    }
+
+    pub(super) fn as_set(
+        &mut self,
+        operand: &Operand,
+        span: Span,
+    ) -> Result<Operand, CompileError> {
+        if matches!(operand.ty, DataType::Set { .. }) {
+            return Ok(Operand::borrowed(
+                self.value_of(operand, span, "set")?,
+                operand.ty.clone(),
+            ));
+        }
+        let element_type = match &operand.ty {
+            DataType::Set { element_type } | DataType::List { element_type } => {
+                element_type.clone()
+            }
+            DataType::Range => Box::new(DataType::Int),
+            _ => return self.fail(span, "expected set, range or list"),
+        };
+        let value = self.value_of(operand, span, "set source")?;
+        let tag = self.type_tag(&operand.ty, span)?;
+        let tag = self.builder.ins().iconst(types::I8, tag as i64);
+        let set = self.call_rt_value(Rt::SetFrom, &[value, tag], span)?;
+        Ok(Operand::owned(set, DataType::Set { element_type }))
     }
 }

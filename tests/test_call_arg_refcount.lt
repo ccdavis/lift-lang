@@ -19,16 +19,18 @@ function Str.shout(): Str {
     self + '!!'
 };
 
-function apply_to_str(f: Fn(Str): Str, s: Str): Str {
-    f(s: s)
+function apply_to_str(f: Fn(value: Str): Str, s: Str): Str {
+    f(value: s)
 };
 
-let exclaim = Lambda (s: Str): Str { s + '!' };
+let exclaim = Lambda (value: Str): Str { value + '!' };
+let join = Lambda (left: Str, right: Str): Str { left + right };
 
 output(take_str(s: 'hello' + ' world'));
 output(take_list(xs: [1, 2, 3]));
 output(take_str_return(s: 'hi' + 'there'));
 output(('hello' + ' there').shout());
 output(apply_to_str(f: exclaim, s: 'hi' + 'world'));
+output(join(right: 'R' + '!', left: 'L' + '!'));
 
 0

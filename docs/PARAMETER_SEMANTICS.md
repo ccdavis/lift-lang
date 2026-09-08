@@ -125,8 +125,10 @@ output(process(base: 2, accumulator: 3, multiplier: 10))
 Every call names its arguments; they are evaluated in source order and then
 bound by name, so the order at the call site is free. Unknown, duplicate and
 missing names are compile errors. A call through an `Fn`-typed value is
-positional (the names written are ignored) because function types carry no
-parameter names.
+also bound by name: function types retain their labels, for example
+`Fn(value: Int): Int`. Those labels are part of the function type contract;
+a function declared with `item: Int` cannot be assigned to that type without
+an explicit wrapper lambda whose parameter is named `value`.
 
 ## What the backends do
 

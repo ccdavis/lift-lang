@@ -1,0 +1,30 @@
+// A domain is both a compile-time integer constraint and a set expression.
+type Working = Int in (5..50 difference 10..20);
+
+function accept(n: Working): Working { n };
+function checked(n: Int): Working {
+    if n in Working { accept(n: n) } else { 5 }
+};
+
+let var selected: List of Working = [];
+for n in 5..9 { selected := selected.append(item: n) };
+let allowed: Set of Working = set selected;
+output(checked(n: 8), checked(n: 15), 0 not in allowed);
+output(allowed union 21..23, (1..50) difference Working);
+output([3, 1, 3] union [2, 3], 1..3 = set [3, 2, 1]);
+
+let var callbacks: List of Fn(): Working = [];
+for n in allowed { callbacks := callbacks.append(item: Lambda(): Working { n }) };
+output(callbacks[0](), callbacks[4]());
+
+let var registry: Map of Str to Set of Working = #{};
+registry := registry.with(key: 'active', value: allowed);
+output(registry.without(key: 'active'), registry['active']);
+for name in registry { output(name) };
+
+let empty: Set of Str = set [];
+let var words = empty;
+for word in ['alpha', 'beta', 'alpha'] { words := words union set [word] };
+output(words, len(words));
+
+for n in 9223372036854775806..9223372036854775807 { output(n) }

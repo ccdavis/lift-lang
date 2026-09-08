@@ -30,7 +30,7 @@ impl Checker<'_> {
             });
         };
 
-        let element_type = self.check(first, scope)?;
+        let mut element_type = self.check(first, scope)?;
         if matches!(element_type, DataType::Unit) {
             return Err(CompileError::typecheck(
                 "a list element cannot be a value of type Unit",
@@ -39,6 +39,15 @@ impl Checker<'_> {
         }
         for elem in rest {
             let elem_type = self.check(elem, scope)?;
+            if element_type != elem_type {
+                if let Some(joined) = super::set_checking::integer_join(
+                    &self.resolve(&element_type, scope, span)?,
+                    &self.resolve(&elem_type, scope, span)?,
+                ) {
+                    element_type = joined;
+                    continue;
+                }
+            }
             self.compatible(
                 &element_type,
                 &elem_type,
@@ -87,7 +96,15 @@ impl Checker<'_> {
                 first_value.span(),
             ));
         }
-        for (_, value) in rest {
+        for (key, value) in rest {
+            let actual_key = literal_type(&LiteralData::from(key.clone()));
+            self.compatible(
+                &inferred_key,
+                &actual_key,
+                scope,
+                span,
+                "Map keys must have compatible types",
+            )?;
             let actual = self.check(value, scope)?;
             self.compatible(
                 &inferred_value,

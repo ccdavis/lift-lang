@@ -85,13 +85,16 @@ pub(super) fn data_type_to_type_tag(data_type: &DataType) -> Option<i8> {
     use crate::runtime::*;
     Some(match data_type {
         DataType::Int => TYPE_INT,
+        DataType::IntSubset(_) => TYPE_INT,
+        DataType::Set { .. } => TYPE_SET,
+        DataType::IntConstraint(_) => return None,
         DataType::Flt => TYPE_FLT,
         DataType::Bool => TYPE_BOOL,
         DataType::Str => TYPE_STR,
         DataType::List { .. } => TYPE_LIST,
         DataType::Map { .. } => TYPE_MAP,
         DataType::Range => TYPE_RANGE,
-        DataType::Struct(_) => TYPE_STRUCT,
+        DataType::Struct(_) | DataType::Enum(_) => TYPE_STRUCT,
         DataType::Fn { .. } => TYPE_CLOSURE,
         DataType::Unit | DataType::Unsolved | DataType::TypeRef(_) => return None,
     })
@@ -105,13 +108,16 @@ pub(super) fn data_type_to_cranelift_type(
     pointer_type: Type,
 ) -> Option<Type> {
     Some(match data_type {
-        DataType::Int | DataType::Bool => types::I64,
+        DataType::Int | DataType::IntSubset(_) | DataType::Bool => types::I64,
+        DataType::IntConstraint(_) => return None,
         DataType::Flt => types::F64,
         DataType::Str
+        | DataType::Set { .. }
         | DataType::List { .. }
         | DataType::Map { .. }
         | DataType::Range
         | DataType::Struct(_)
+        | DataType::Enum(_)
         | DataType::Fn { .. } => pointer_type,
         DataType::Unit | DataType::Unsolved | DataType::TypeRef(_) => return None,
     })

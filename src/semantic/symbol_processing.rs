@@ -40,7 +40,7 @@ fn receiver_self_type(receiver: &str, span: Span) -> Result<DataType, CompileErr
         "Flt" => DataType::Flt,
         "Bool" => DataType::Bool,
         "Range" => DataType::Range,
-        "List" | "Map" => {
+        "List" | "Map" | "Set" => {
             return Err(CompileError::typecheck(
                 &format!(
                     "cannot define a method on the generic type {receiver}; \
@@ -87,7 +87,11 @@ fn substitute(
         } => DataType::Fn {
             params: params
                 .iter()
-                .map(|p| substitute(p, element, key, value))
+                .map(|p| crate::syntax::FnTypeParam {
+                    name: p.name.clone(),
+                    data_type: substitute(&p.data_type, element, key, value),
+                    span: p.span,
+                })
                 .collect(),
             return_type: Box::new(substitute(return_type, element, key, value)),
         },
@@ -198,6 +202,49 @@ impl Checker<'_> {
                 }
                 Ok(())
             }
+            DataType::Enum(def) => {
+                if def.variants.is_empty() {
+                    return Err(CompileError::structure(
+                        &format!("enum '{}' must declare at least one variant", def.name),
+                        span,
+                    ));
+                }
+                let mut variants = HashSet::new();
+                for variant in &def.variants {
+                    if !variants.insert(variant.name.as_str()) {
+                        return Err(CompileError::structure(
+                            &format!(
+                                "variant '{}' declared more than once in enum '{}'",
+                                variant.name, def.name
+                            ),
+                            variant.span,
+                        ));
+                    }
+                    let mut fields = HashSet::new();
+                    for field in &variant.fields {
+                        if !fields.insert(field.name.as_str()) {
+                            return Err(CompileError::structure(
+                                &format!(
+                                    "field '{}' declared more than once in variant '{}.{}'",
+                                    field.name, def.name, variant.name
+                                ),
+                                field.span,
+                            ));
+                        }
+                        if matches!(field.data_type, DataType::Unit) {
+                            return Err(CompileError::typecheck(
+                                &format!(
+                                    "field '{}' of variant '{}.{}' cannot have type Unit",
+                                    field.name, def.name, variant.name
+                                ),
+                                field.span,
+                            ));
+                        }
+                        self.resolve(&field.data_type, scope, field.span)?;
+                    }
+                }
+                Ok(())
+            }
             alias => {
                 self.check_alias_cycle(name, alias, scope, span)?;
                 self.resolve(alias, scope, span).map(|_| ())
@@ -243,7 +290,7 @@ impl Checker<'_> {
                 return Err(CompileError::typecheck(&message, span));
             }
             trail.push((defining_scope, next.clone()));
-            if matches!(target, DataType::Struct(_)) {
+            if matches!(target, DataType::Struct(_) | DataType::Enum(_)) {
                 return Ok(());
             }
             current = target;

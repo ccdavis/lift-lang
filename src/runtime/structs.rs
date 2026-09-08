@@ -270,6 +270,23 @@ pub unsafe extern "C" fn lift_struct_get_field(s: *const LiftStruct, index: i64)
     slot.value
 }
 
+/// Whether `s` has descriptor `ty`. Interning makes pointer comparison
+/// sufficient and keeps enum match dispatch constant-time.
+///
+/// # Safety
+/// `s` must be a live struct and `ty` a live interned descriptor.
+#[no_mangle]
+pub unsafe extern "C" fn lift_struct_is_type(
+    s: *const LiftStruct,
+    ty: *const LiftStructType,
+) -> i8 {
+    if s.is_null() || ty.is_null() {
+        return 0;
+    }
+    // SAFETY: both pointers are live by contract.
+    i8::from(unsafe { std::ptr::eq((*s).fields.ty, ty) })
+}
+
 /// Increment the refcount (no-op for null).
 ///
 /// # Safety

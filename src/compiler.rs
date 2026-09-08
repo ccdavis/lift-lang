@@ -15,6 +15,7 @@ use crate::syntax::{Expr, Span};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::FuncId;
 use std::error::Error;
+use std::mem::ManuallyDrop;
 
 /// The address of the Rust implementation of runtime function `rt`. The
 /// match is exhaustive, so a function added to [`Rt`] must be provided here.
@@ -75,6 +76,24 @@ fn runtime_symbol(rt: Rt) -> *const u8 {
         Rt::MapRelease => runtime::lift_map_release as *const u8,
 
         Rt::RangeNew => runtime::lift_range_new as *const u8,
+        Rt::SetFrom => runtime::lift_set_from as *const u8,
+        Rt::IterNew => runtime::lift_iter_new as *const u8,
+        Rt::IterNext => runtime::lift_iter_next as *const u8,
+        Rt::IterValue => runtime::lift_iter_value as *const u8,
+        Rt::IterRelease => runtime::lift_iter_release as *const u8,
+        Rt::ListAppend => runtime::lift_list_append as *const u8,
+        Rt::ListConcat => runtime::lift_list_concat as *const u8,
+        Rt::ListUpdated => runtime::lift_list_updated as *const u8,
+        Rt::MapWith => runtime::lift_map_with as *const u8,
+        Rt::MapWithout => runtime::lift_map_without as *const u8,
+        Rt::SetAlgebra => runtime::lift_set_algebra as *const u8,
+        Rt::SetSubset => runtime::lift_set_subset as *const u8,
+        Rt::SetContains => runtime::lift_set_contains as *const u8,
+        Rt::SetEq => runtime::lift_set_eq as *const u8,
+        Rt::SetLen => runtime::lift_set_len as *const u8,
+        Rt::SetRetain => runtime::lift_set_retain as *const u8,
+        Rt::SetRelease => runtime::lift_set_release as *const u8,
+        Rt::OutputSet => runtime::lift_output_set as *const u8,
         Rt::RangeEq => runtime::lift_range_eq as *const u8,
         Rt::RangeRetain => runtime::lift_range_retain as *const u8,
         Rt::RangeRelease => runtime::lift_range_release as *const u8,
@@ -82,6 +101,7 @@ fn runtime_symbol(rt: Rt) -> *const u8 {
         Rt::StructNew => runtime::lift_struct_new as *const u8,
         Rt::StructSetField => runtime::lift_struct_set_field as *const u8,
         Rt::StructGetField => runtime::lift_struct_get_field as *const u8,
+        Rt::StructIsType => runtime::lift_struct_is_type as *const u8,
         Rt::StructEq => runtime::lift_struct_eq as *const u8,
         Rt::StructRetain => runtime::lift_struct_retain as *const u8,
         Rt::StructRelease => runtime::lift_struct_release as *const u8,
@@ -98,7 +118,10 @@ fn runtime_symbol(rt: Rt) -> *const u8 {
 }
 
 pub struct JITCompiler {
-    module: JITModule,
+    // Cranelift deliberately leaves executable memory allocated unless
+    // `free_memory` is called. Keep the module movable during construction
+    // but release those pages when the compiler itself goes away.
+    module: ManuallyDrop<JITModule>,
 }
 
 impl JITCompiler {
@@ -109,7 +132,7 @@ impl JITCompiler {
             builder.symbol(rt.name(), runtime_symbol(rt));
         }
         Ok(Self {
-            module: JITModule::new(builder),
+            module: ManuallyDrop::new(JITModule::new(builder)),
         })
     }
 
@@ -139,7 +162,7 @@ impl JITCompiler {
     }
 
     fn compile(&mut self, expr: &Expr, symbols: &SymbolTable) -> Result<FuncId, CompileError> {
-        let main_id = CodeGenerator::new(&mut self.module)?.compile_program(expr, symbols)?;
+        let main_id = CodeGenerator::new(&mut *self.module)?.compile_program(expr, symbols)?;
         self.module.finalize_definitions().map_err(|e| {
             CompileError::codegen(&format!("cannot finalize the module: {e}"), Span::NONE)
         })?;
@@ -169,6 +192,15 @@ impl JITCompiler {
                 .unwrap_or("JIT-compiled code panicked");
             CompileError::codegen(&format!("runtime panic: {msg}"), Span::NONE)
         })
+    }
+}
+
+impl Drop for JITCompiler {
+    fn drop(&mut self) {
+        // SAFETY: dropping the compiler means no generated function pointer
+        // can be used through it again. `take` prevents JITModule's ordinary
+        // (non-freeing) drop from running a second time.
+        unsafe { ManuallyDrop::take(&mut self.module).free_memory() }
     }
 }
 
@@ -379,15 +411,15 @@ mod tests {
     fn test_compile_closures_from_a_factory() {
         assert_eq!(
             jit_eval(
-                "function adder(n: Int): Fn(Int): Int { Lambda (x: Int): Int { x + n } };\
-                 let add5 = adder(n: 5); let add10 = adder(n: 10); add5(x: 1) + add10(x: 1)"
+                "function adder(n: Int): Fn(value: Int): Int { Lambda (value: Int): Int { value + n } };\
+                 let add5 = adder(n: 5); let add10 = adder(n: 10); add5(value: 1) + add10(value: 1)"
             ),
             17
         );
         assert_eq!(
             jit_eval(
-                "function greeter(prefix: Str): Fn(Str): Str { Lambda (s: Str): Str { prefix + s } };\
-                 let hi = greeter(prefix: 'hi '); len(hi(s: 'there'))"
+                "function greeter(prefix: Str): Fn(value: Str): Str { Lambda (value: Str): Str { prefix + value } };\
+                 let hi = greeter(prefix: 'hi '); len(hi(value: 'there'))"
             ),
             8
         );
@@ -397,16 +429,16 @@ mod tests {
     fn test_compile_named_function_as_value() {
         assert_eq!(
             jit_eval(
-                "function double(x: Int): Int { x * 2 };\
-                 function apply(f: Fn(Int): Int, v: Int): Int { f(v: v) };\
-                 let g = double; g(x: 4) + apply(f: double, v: 5)"
+                "function double(value: Int): Int { value * 2 };\
+                 function apply(f: Fn(value: Int): Int, v: Int): Int { f(value: v) };\
+                 let g = double; g(value: 4) + apply(f: double, v: 5)"
             ),
             18
         );
         assert_eq!(
             jit_eval(
-                "let base = 100; function bump(x: Int): Int { x + base };\
-                 function apply(f: Fn(Int): Int, v: Int): Int { f(v: v) };\
+                "let base = 100; function bump(value: Int): Int { value + base };\
+                 function apply(f: Fn(value: Int): Int, v: Int): Int { f(value: v) };\
                  apply(f: bump, v: 1)"
             ),
             101
@@ -435,7 +467,7 @@ mod tests {
         // A lambda inside a function captures the function's capture.
         assert_eq!(
             jit_eval(
-                "let bias = 7; function make(): Fn(Int): Int { Lambda (n: Int): Int { n + bias } }; let f = make(); f(n: 1)"
+                "let bias = 7; function make(): Fn(value: Int): Int { Lambda (value: Int): Int { value + bias } }; let f = make(); f(value: 1)"
             ),
             8
         );
@@ -467,8 +499,8 @@ mod tests {
         );
         assert_eq!(
             jit_eval(
-                "function twice(f: Fn(Int): Unit, x: Int): Unit { f(x: x); f(x: x) };\
-                 let show: Fn(Int): Unit = Lambda (n: Int): Unit { output(n) }; twice(f: show, x: 5); 6"
+                "function twice(f: Fn(value: Int): Unit, x: Int): Unit { f(value: x); f(value: x) };\
+                 let show: Fn(value: Int): Unit = Lambda (value: Int): Unit { output(value) }; twice(f: show, x: 5); 6"
             ),
             6
         );
@@ -731,15 +763,15 @@ mod tests {
     fn test_compile_hof_with_captures() {
         assert_eq!(
             jit_eval(
-                "function apply2(f: Fn(Int): Int, x: Int): Int { let mid = f(n: x); f(n: mid) };\
-                 let scale = 2; let bias = 100; apply2(f: Lambda (n: Int): Int { n * scale + bias }, x: 4)"
+                "function apply2(f: Fn(value: Int): Int, x: Int): Int { let mid = f(value: x); f(value: mid) };\
+                 let scale = 2; let bias = 100; apply2(f: Lambda (value: Int): Int { value * scale + bias }, x: 4)"
             ),
             316
         );
         assert_eq!(
             jit_eval(
-                "let prefix = 'hi: '; function applyS(f: Fn(Str): Str, s: Str): Str { f(n: s) };\
-                 len(applyS(f: Lambda (s: Str): Str { prefix + s }, s: 'world'))"
+                "let prefix = 'hi: '; function applyS(f: Fn(value: Str): Str, s: Str): Str { f(value: s) };\
+                 len(applyS(f: Lambda (value: Str): Str { prefix + value }, s: 'world'))"
             ),
             9
         );

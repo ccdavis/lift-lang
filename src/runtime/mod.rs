@@ -46,18 +46,22 @@
 //! Individual functions document only what they add to this contract.
 
 mod closure;
+mod iteration;
 mod lists;
 mod maps;
 mod output;
 mod range;
+mod sets;
 mod strings;
 mod structs;
 
 pub use closure::*;
+pub use iteration::*;
 pub use lists::*;
 pub use maps::*;
 pub use output::*;
 pub use range::*;
+pub use sets::*;
 pub use strings::*;
 pub use structs::*;
 
@@ -75,6 +79,7 @@ pub const TYPE_MAP: i8 = 5;
 pub const TYPE_RANGE: i8 = 6;
 pub const TYPE_STRUCT: i8 = 7;
 pub const TYPE_CLOSURE: i8 = 8;
+pub const TYPE_SET: i8 = 9;
 
 /// True when the type tag denotes a heap-allocated, refcounted value.
 pub(crate) fn is_heap_type_tag(tag: i8) -> bool {
@@ -152,6 +157,7 @@ pub(crate) unsafe fn retain_heap_value(val: i64, type_tag: i8) {
             TYPE_LIST => lift_list_retain(val as *mut LiftList),
             TYPE_MAP => lift_map_retain(val as *mut LiftMap),
             TYPE_RANGE => lift_range_retain(val as *mut LiftRange),
+            TYPE_SET => lift_set_retain(val as *mut LiftSet),
             TYPE_STRUCT => lift_struct_retain(val as *mut LiftStruct),
             TYPE_CLOSURE => lift_closure_retain(val as *mut LiftClosure),
             _ => {}
@@ -171,6 +177,7 @@ pub(crate) unsafe fn release_heap_value(val: i64, type_tag: i8) {
             TYPE_LIST => lift_list_release(val as *mut LiftList),
             TYPE_MAP => lift_map_release(val as *mut LiftMap),
             TYPE_RANGE => lift_range_release(val as *mut LiftRange),
+            TYPE_SET => lift_set_release(val as *mut LiftSet),
             TYPE_STRUCT => lift_struct_release(val as *mut LiftStruct),
             TYPE_CLOSURE => lift_closure_release(val as *mut LiftClosure),
             _ => {}
@@ -199,6 +206,7 @@ pub(crate) unsafe fn values_equal(a: i64, tag_a: i8, b: i64, tag_b: i8) -> bool 
             TYPE_LIST => lift_list_eq(a as *const LiftList, b as *const LiftList) != 0,
             TYPE_MAP => lift_map_eq(a as *const LiftMap, b as *const LiftMap) != 0,
             TYPE_RANGE => lift_range_eq(a as *const LiftRange, b as *const LiftRange) != 0,
+            TYPE_SET => lift_set_eq(a as *const LiftSet, b as *const LiftSet) != 0,
             TYPE_STRUCT => lift_struct_eq(a as *const LiftStruct, b as *const LiftStruct) != 0,
             _ => a == b,
         }

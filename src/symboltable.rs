@@ -43,7 +43,15 @@ fn list_of(element: DataType) -> DataType {
 /// declared to return an alias keeps returning the alias.
 pub fn function_type(func: &Function) -> DataType {
     DataType::Fn {
-        params: func.params.iter().map(|p| p.data_type.clone()).collect(),
+        params: func
+            .params
+            .iter()
+            .map(|p| crate::syntax::FnTypeParam {
+                name: p.name.clone(),
+                data_type: p.data_type.clone(),
+                span: p.span,
+            })
+            .collect(),
         return_type: Box::new(func.return_type.clone()),
     }
 }
@@ -192,10 +200,45 @@ impl SymbolTable {
             vec![("separator", DataType::Str)],
             DataType::Str,
         )?;
+        self.add_builtin_method(
+            "List",
+            "append",
+            list_t.clone(),
+            vec![("item", t.clone())],
+            list_t.clone(),
+        )?;
+        self.add_builtin_method(
+            "List",
+            "concat",
+            list_t.clone(),
+            vec![("other", list_t.clone())],
+            list_t.clone(),
+        )?;
+        self.add_builtin_method(
+            "List",
+            "updated",
+            list_t.clone(),
+            vec![("index", DataType::Int), ("item", t)],
+            list_t.clone(),
+        )?;
         self.add_builtin_method("List", "is_empty", list_t, vec![], DataType::Bool)?;
 
         // === Map methods (receiver `Map of K to V`) ===
         self.add_builtin_method("Map", "keys", map_kv.clone(), vec![], list_of(k.clone()))?;
+        self.add_builtin_method(
+            "Map",
+            "with",
+            map_kv.clone(),
+            vec![("key", k.clone()), ("value", v.clone())],
+            map_kv.clone(),
+        )?;
+        self.add_builtin_method(
+            "Map",
+            "without",
+            map_kv.clone(),
+            vec![("key", k.clone())],
+            map_kv.clone(),
+        )?;
         self.add_builtin_method("Map", "values", map_kv.clone(), vec![], list_of(v))?;
         self.add_builtin_method(
             "Map",
@@ -440,6 +483,26 @@ impl SymbolTable {
                         .get_symbol_type(&(scope_id, sym_id))
                         .unwrap_or(DataType::Unsolved);
                     out.push((type_name.to_string(), method_name.to_string(), ty));
+                }
+            }
+        }
+        out
+    }
+
+    /// User-defined types across all scopes, in definition order and
+    /// deduplicated by name. Used by editor features that cannot retain this
+    /// non-thread-safe table between requests.
+    pub fn all_types(&self) -> Vec<(String, DataType)> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for scope in &self.0 {
+            for type_id in 0..scope.types.len() {
+                let Some((name, _)) = scope.type_index.iter().find(|(_, id)| **id == type_id)
+                else {
+                    continue;
+                };
+                if seen.insert(name.clone()) {
+                    out.push((name.clone(), scope.types[type_id].clone()));
                 }
             }
         }

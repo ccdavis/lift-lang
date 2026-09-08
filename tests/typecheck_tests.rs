@@ -250,18 +250,39 @@ fn keyword_arguments_are_checked_by_name() {
             covered: "P(x: 1)",
         },
         Reject {
-            name: "function value: wrong count is positional",
-            src: "let f: Fn(Int, Int): Int = Lambda (a: Int, b: Int): Int { a + b };\nf(a: 1)",
+            name: "function value: missing labeled argument",
+            src: "let f: Fn(left: Int, right: Int): Int = Lambda (left: Int, right: Int): Int { left + right };\nf(left: 1)",
             kind: Structure,
-            message: "function value 'f' of type Fn(Int, Int): Int takes 2 arguments, got 1; calls through a function value are positional",
-            covered: "f(a: 1)",
+            message: "missing argument 'right' for function value 'f' of type Fn(left: Int, right: Int): Int",
+            covered: "f(left: 1)",
         },
         Reject {
-            name: "function value: wrong type by position",
-            src: "let f: Fn(Int): Int = Lambda (a: Int): Int { a };\nf(a: 'x')",
+            name: "function value: wrong type by label",
+            src: "let f: Fn(value: Int): Int = Lambda (value: Int): Int { value };\nf(value: 'x')",
             kind: TypeCheck,
-            message: "type mismatch for argument 1 in call through function value 'f': expected Int, got Str",
+            message: "type mismatch for argument 'value' of function value 'f' of type Fn(value: Int): Int: expected Int, got Str",
             covered: "'x'",
+        },
+        Reject {
+            name: "function value: unknown label",
+            src: "let f: Fn(value: Int): Int = Lambda (value: Int): Int { value };\nf(other: 1)",
+            kind: Name,
+            message: "no parameter named 'other' in function value 'f' of type Fn(value: Int): Int; parameters are value",
+            covered: "other: 1",
+        },
+        Reject {
+            name: "function labels are part of the type contract",
+            src: "function f(x: Int): Int { x };\nlet g: Fn(value: Int): Int = f",
+            kind: TypeCheck,
+            message: "type annotation mismatch for 'g': expected Fn(value: Int): Int, got Fn(x: Int): Int",
+            covered: "f",
+        },
+        Reject {
+            name: "function type labels must be unique",
+            src: "let h: Fn(x: Int, x: Int): Int = Lambda(x: Int, y: Int): Int { x + y }",
+            kind: Structure,
+            message: "function type label 'x' appears more than once",
+            covered: "x: Int",
         },
         Reject {
             name: "explicit self parameter",
@@ -285,8 +306,8 @@ fn keyword_arguments_bind_in_any_order() {
             "function Str.pad(n: Int): Str { self };\noutput('a'.pad(n: 1), pad(self: 'a', n: 2))",
         ),
         (
-            "function value ignores argument names",
-            "let f: Fn(Int): Int = Lambda (a: Int): Int { a };\noutput(f(whatever: 1))",
+            "function value binds reordered labels",
+            "let f: Fn(left: Int, right: Int): Int = Lambda (left: Int, right: Int): Int { left - right };\noutput(f(right: 1, left: 5))",
         ),
         (
             "struct literal in any field order",
@@ -971,9 +992,9 @@ fn messages_render_types_in_lift_syntax() {
         },
         Reject {
             name: "function type",
-            src: "let c: Fn(Int): Int = 5",
+            src: "let c: Fn(value: Int): Int = 5",
             kind: TypeCheck,
-            message: "expected Fn(Int): Int, got Int",
+            message: "expected Fn(value: Int): Int, got Int",
             covered: "5",
         },
         Reject {
@@ -1010,10 +1031,21 @@ fn messages_render_types_in_lift_syntax() {
 #[test]
 fn types_display_in_lift_syntax() {
     let fn_type = DataType::Fn {
-        params: vec![DataType::Int, DataType::Str],
+        params: vec![
+            lift_lang::syntax::FnTypeParam {
+                name: "left".into(),
+                data_type: DataType::Int,
+                span: lift_lang::syntax::Span::NONE,
+            },
+            lift_lang::syntax::FnTypeParam {
+                name: "right".into(),
+                data_type: DataType::Str,
+                span: lift_lang::syntax::Span::NONE,
+            },
+        ],
         return_type: Box::new(DataType::Bool),
     };
-    assert_eq!(fn_type.to_string(), "Fn(Int, Str): Bool");
+    assert_eq!(fn_type.to_string(), "Fn(left: Int, right: Str): Bool");
     let map = DataType::Map {
         key_type: Box::new(DataType::Str),
         value_type: Box::new(DataType::List {
@@ -1046,7 +1078,11 @@ fn checked_types_are_recorded_for_variables_and_functions() {
         element_type: Box::new(t),
     };
     let f_type = DataType::Fn {
-        params: vec![DataType::Int],
+        params: vec![lift_lang::syntax::FnTypeParam {
+            name: "n".into(),
+            data_type: DataType::Int,
+            span: lift_lang::syntax::Span::NONE,
+        }],
         return_type: Box::new(DataType::Str),
     };
     assert_eq!(type_of("x"), DataType::Int);
@@ -1091,7 +1127,7 @@ fn function_symbols_type_check_as_values_and_recursively() {
     check_accepts(&[
         (
             "function as a value",
-            "function f(n: Int): Int { n + 1 };\nlet g = f;\nfunction apply(h: Fn(Int): Int, x: Int): Int { h(n: x) };\noutput(apply(h: g, x: 1), apply(h: f, x: 2), g(n: 3))",
+            "function f(value: Int): Int { value + 1 };\nlet g = f;\nfunction apply(h: Fn(value: Int): Int, x: Int): Int { h(value: x) };\noutput(apply(h: g, x: 1), apply(h: f, x: 2), g(value: 3))",
         ),
         (
             "recursive call result is typed",

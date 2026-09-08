@@ -37,7 +37,7 @@ pub enum DefKind {
 pub struct Definition {
     pub name: String,
     pub kind: DefKind,
-    /// The type in Lift syntax (`Int`, `List of Str`, `Fn(Int): Str`).
+    /// The type in Lift syntax (`Int`, `List of Str`, `Fn(value: Int): Str`).
     /// For functions and methods this is the signature without the name,
     /// `(a: Int, cpy b: Str): Bool`; for a struct type, `struct(name: Str)`.
     pub type_text: String,
@@ -171,6 +171,9 @@ impl Index {
 /// Render a type the way Lift source spells it.
 pub fn render_type(ty: &DataType) -> String {
     match ty {
+        DataType::Set { .. } | DataType::IntConstraint(_) | DataType::IntSubset(_) => {
+            ty.to_string()
+        }
         DataType::Unsolved => "?".to_string(),
         DataType::Unit => "Unit".to_string(),
         DataType::Range => "Range".to_string(),
@@ -188,12 +191,23 @@ pub fn render_type(ty: &DataType) -> String {
         ),
         DataType::List { element_type } => format!("List of {}", render_type(element_type)),
         DataType::Struct(def) => format!("struct({})", render_params(&def.fields)),
+        DataType::Enum(def) => {
+            let variants: Vec<String> = def
+                .variants
+                .iter()
+                .map(|v| format!("{}({})", v.name, render_params(&v.fields)))
+                .collect();
+            format!("enum({})", variants.join(", "))
+        }
         DataType::TypeRef(name) => name.clone(),
         DataType::Fn {
             params,
             return_type,
         } => {
-            let params: Vec<String> = params.iter().map(render_type).collect();
+            let params: Vec<String> = params
+                .iter()
+                .map(|p| format!("{}: {}", p.name, render_type(&p.data_type)))
+                .collect();
             format!("Fn({}): {}", params.join(", "), render_type(return_type))
         }
     }
@@ -266,6 +280,8 @@ fn find_words(text: &str, range: Span, word: &str) -> Vec<Span> {
 /// `Person` in `Map of Age to Person`.
 fn type_names(ty: &DataType, out: &mut Vec<String>) {
     match ty {
+        DataType::Set { element_type } => type_names(element_type, out),
+        DataType::IntConstraint(_) | DataType::IntSubset(_) => {}
         DataType::TypeRef(name) => out.push(name.clone()),
         DataType::List { element_type } => type_names(element_type, out),
         DataType::Map {
@@ -280,12 +296,19 @@ fn type_names(ty: &DataType, out: &mut Vec<String>) {
                 type_names(&field.data_type, out);
             }
         }
+        DataType::Enum(def) => {
+            for variant in &def.variants {
+                for field in &variant.fields {
+                    type_names(&field.data_type, out);
+                }
+            }
+        }
         DataType::Fn {
             params,
             return_type,
         } => {
             for p in params {
-                type_names(p, out);
+                type_names(&p.data_type, out);
             }
             type_names(return_type, out);
         }
@@ -395,6 +418,37 @@ impl Builder<'_> {
                     self.walk(v);
                 }
             }
+            Expr::EnumLiteral {
+                type_name,
+                fields,
+                span,
+                ..
+            } => {
+                self.type_reference_at(span.start(), type_name);
+                for (_, value) in fields {
+                    self.walk(value);
+                }
+            }
+            Expr::Match { value, arms, .. } => {
+                self.walk(value);
+                for arm in arms {
+                    for (name, index) in arm.bindings.iter().zip(&arm.indexes) {
+                        let name_span = find_word(self.text, arm.span, name).unwrap_or(Span::NONE);
+                        let def = self.add_definition(Definition {
+                            name: name.clone(),
+                            kind: DefKind::Variable,
+                            type_text: "?".to_string(),
+                            name_span,
+                            span: arm.span,
+                            mutable: false,
+                            copy: false,
+                        });
+                        self.register_slot(*index, def);
+                        self.add_symbol(def, Vec::new());
+                    }
+                    self.walk(&arm.body);
+                }
+            }
             Expr::FieldAccess { expr, .. }
             | Expr::UnaryExpr { expr, .. }
             | Expr::Len { expr, .. } => self.walk(expr),
@@ -464,6 +518,10 @@ impl Builder<'_> {
                 mutable,
                 span,
             } => {
+                if var_name.starts_with('@') {
+                    self.walk(value);
+                    return;
+                }
                 let name_span = find_word(self.text, *span, var_name).unwrap_or(Span::NONE);
                 let def = self.add_definition(Definition {
                     name: var_name.clone(),
@@ -525,6 +583,29 @@ impl Builder<'_> {
             }
             Expr::While { cond, body, .. } => {
                 self.walk(cond);
+                self.walk(body);
+            }
+            Expr::For {
+                name,
+                source,
+                body,
+                index,
+                element_type,
+                span,
+            } => {
+                self.walk(source);
+                let name_span = find_word(self.text, *span, name).unwrap_or(Span::NONE);
+                let def = self.add_definition(Definition {
+                    name: name.clone(),
+                    kind: DefKind::Variable,
+                    type_text: render_type(element_type),
+                    name_span,
+                    span: *span,
+                    mutable: false,
+                    copy: false,
+                });
+                self.register_slot(*index, def);
+                self.add_symbol(def, Vec::new());
                 self.walk(body);
             }
             Expr::Index {
@@ -863,10 +944,21 @@ output(show(q: p))";
         );
         assert_eq!(
             render_type(&DataType::Fn {
-                params: vec![DataType::Int, DataType::Flt],
+                params: vec![
+                    crate::syntax::FnTypeParam {
+                        name: "left".into(),
+                        data_type: DataType::Int,
+                        span: crate::syntax::Span::NONE,
+                    },
+                    crate::syntax::FnTypeParam {
+                        name: "right".into(),
+                        data_type: DataType::Flt,
+                        span: crate::syntax::Span::NONE,
+                    },
+                ],
                 return_type: Box::new(DataType::Bool),
             }),
-            "Fn(Int, Flt): Bool"
+            "Fn(left: Int, right: Flt): Bool"
         );
         assert_eq!(
             render_type(&DataType::Struct(Box::new(StructDef {

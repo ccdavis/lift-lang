@@ -36,7 +36,9 @@
 [
   "type"
   "struct"
+  "enum"
   "List"
+  "Set"
   "Map"
   "Fn"
   "of"
@@ -56,6 +58,8 @@
   "if"
   "else"
   "while"
+  "for"
+  "match"
 ] @keyword.control
 
 ; Built-in functions
@@ -69,6 +73,10 @@
 (call_expression function: (identifier) @function.call)
 (method_call method: (identifier) @function.method)
 (parameter name: (identifier) @variable.parameter)
+(function_type_parameter name: (identifier) @variable.parameter)
+(enum_variant name: (identifier) @constructor)
+(match_arm variant: (identifier) @constructor)
+(match_arm binding: (identifier) @variable.parameter)
 (keyword_argument name: (identifier) @variable.parameter)
 (let_expression name: (identifier) @variable)
 (field_access field: (identifier) @property)
@@ -80,8 +88,9 @@
   "=" "<>" "<" ">" "<=" ">="
   ":=" ".." "."
   "and" "or" "not"
+  "in" "set" "union" "intersection" "difference" "subset"
 ] @operator
 
 ; Punctuation
 [ "(" ")" "[" "]" "{" "}" "#{" ] @punctuation.bracket
-[ "," ";" ":" ] @punctuation.delimiter
+[ "," ";" ":" "=>" ] @punctuation.delimiter

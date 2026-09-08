@@ -1,4 +1,4 @@
-use crate::syntax::{Operator,DataType,Param,KeywordArg,Expr, Function, LiteralData, KeyData, StructDef, Span, ParseUserError, unescape_string_literal};
+use crate::syntax::{Operator,DataType,Param,KeywordArg,Expr, Function, LiteralData, KeyData, StructDef, EnumDef, VariantDef, MatchArm, FnTypeParam, Span, ParseUserError, unescape_string_literal};
 use lalrpop_util::ParseError;
 
 grammar;
@@ -31,6 +31,8 @@ pub ProgramPartExpr: Expr = {
     ExprOutput,
     ExprIf,
     ExprWhile,
+    ExprFor,
+    ExprMatch,
     ExprLet,
     ExprDefineFunction,
     ExprLambda,
@@ -49,7 +51,13 @@ ExprBlock: Expr = {
 ExprType: Expr = {
     <l:@L> "type" <i:ident> "="  <d:DataType> <r:@R> => Expr::DefineType {type_name: i,definition: d,index: (0,0), span: Span(l, r)},
     <l:@L> "type" <i:ident> "=" "struct"  "(" <m:CommaSeparated<Param>> ")" <r:@R> =>Expr::DefineType{type_name: i.clone(),definition: DataType::Struct(Box::new(StructDef{name: i, fields: m})), index: (0,0), span: Span(l, r)},
+    <l:@L> "type" <i:ident> "=" "enum" "(" <variants:CommaSeparated<EnumVariant>> ")" <r:@R> => Expr::DefineType { type_name: i.clone(), definition: DataType::Enum(Box::new(EnumDef { name: i, variants })), index: (0,0), span: Span(l, r) },
 };
+
+EnumVariant: VariantDef = <l:@L> <name:ident> "(" <fields:CommaSeparated<Param>> ")" <r:@R> => VariantDef { name, fields, span: Span(l, r) };
+
+ExprMatch: Expr = <l:@L> "match" <value:ExprLogicOr> "{" <arms:CommaSeparated<MatchArmRule>> "}" <r:@R> => Expr::Match { value: Box::new(value), arms, span: Span(l, r) };
+MatchArmRule: MatchArm = <l:@L> <variant_name:ident> "(" <bindings:CommaSeparated<ident>> ")" "=>" <body:ProgramPartExpr> <r:@R> => MatchArm { variant_name, bindings, indexes: Vec::new(), body, environment: 0, span: Span(l, r) };
 
 ExprLet: Expr= {
     <l:@L> "let" <n: ident> "=" <v:ProgramPartExpr> <r:@R> => Expr::Let {var_name: n, data_type: DataType::Unsolved, index: (0,0), value: Box::new(v), mutable: false, span: Span(l, r)},
@@ -82,6 +90,7 @@ ElsePart: Expr = {
     () => Expr::Unit,
 };
 ExprWhile: Expr =  <l:@L> "while" <c:ExprLogicOr> <b:ExprBlock> <r:@R> => Expr::While { cond: Box::new(c), body: Box::new(b), span: Span(l, r)};
+ExprFor: Expr = <l:@L> "for" <name:ident> "in" <source:ExprLogicOr> <body:ExprBlock> <r:@R> => Expr::For { name, source: Box::new(source), body: Box::new(body), index: (0,0), element_type: DataType::Unsolved, span: Span(l,r) };
 ExprDefineFunction: Expr  = {
     // Regular function: function name(...). The definition's span is its
     // header (`function name`); the Lambda inside spans the signature + body.
@@ -140,13 +149,21 @@ OpEquality: Operator = {
     "<>" => Operator::Neq,
 }
 
-ExprComparison = ExprInfix<ExprComparison, OpComparison, ExprRange>;
+ExprComparison = ExprInfix<ExprComparison, OpComparison, ExprSetUnion>;
 OpComparison: Operator = {
     ">" => Operator::Gt,
     ">=" => Operator::Gte,
     "<" => Operator::Lt,
     "<=" => Operator::Lte,
+    "in" => Operator::In,
+    "not" "in" => Operator::NotIn,
+    "subset" => Operator::Subset,
 }
+
+ExprSetUnion = ExprInfix<ExprSetUnion, OpSetUnion, ExprSetIntersection>;
+OpSetUnion: Operator = { "union" => Operator::Union, "difference" => Operator::Difference };
+ExprSetIntersection = ExprInfix<ExprSetIntersection, OpSetIntersection, ExprRange>;
+OpSetIntersection: Operator = "intersection" => Operator::Intersection;
 
 // Range expressions have lower precedence than arithmetic
 ExprRange: Expr = {
@@ -190,6 +207,7 @@ Factor: Expr = {
 
 Term: Expr = {
     Postfix,
+    <l:@L> "set" <e:Term> <r:@R> => Expr::UnaryExpr { op: Operator::ToSet, expr: Box::new(e), span: Span(l, r) },
     // Unary minus: fold into a negative literal where possible, otherwise `0 - t`.
     <l:@L> "-" <t:Term> <r:@R> => {
         let span = Span(l, r);
@@ -202,14 +220,8 @@ Term: Expr = {
 };
 
 Postfix: Expr = {
+    <l:@L> <target:Postfix> "(" <args:CommaSeparated<KeywordArg>> ")" <r:@R> => Expr::call_expression(target, args, Span(l,r)),
     <l:@L> <e:Postfix> "[" <i:ProgramPartExpr> "]" <r:@R> => Expr::Index { expr: Box::new(e), index: Box::new(i), span: Span(l, r) },
-    <l:@L> <e:Postfix> "." <method:ident> "(" <args:CommaSeparated<KeywordArg>> ")" <r:@R> => Expr::MethodCall {
-        receiver: Box::new(e),
-        method_name: method,
-        fn_index: (0, 0),
-        args,
-        span: Span(l, r)
-    },
     <l:@L> <e:Postfix> "." <field:ident> <r:@R> => Expr::FieldAccess {
         expr: Box::new(e),
         field_name: field,
@@ -239,7 +251,6 @@ Atom: Expr = {
     },
     // Function call or struct literal: name(arg: value, ...)
     // We parse both as Call here; semantic analysis will convert to StructLiteral if name is a type
-    <l:@L> <i:ident> "(" <a:CommaSeparated<KeywordArg>> ")" <r:@R> => Expr::Call{ fn_name:i, args: a, index: (0,0), span: Span(l, r)},
     <l:@L> <v:ident> <r:@R> => Expr::Variable { name:v.to_string(), index: (0,0), span: Span(l, r)},
 };
 
@@ -266,6 +277,8 @@ Param:  Param = {
 }
 
 pub DataType : DataType = {
+    "Int" "in" "(" <e:ExprLogicOr> ")" => DataType::IntConstraint(Box::new(e)),
+    "Set" "of" <e:DataType> => DataType::Set { element_type: Box::new(e) },
     "Int" => DataType::Int,
     "Flt" => DataType::Flt,
     "Str" => DataType::Str,
@@ -274,9 +287,11 @@ pub DataType : DataType = {
     "Range" => DataType::Range,
     "List" "of" <e: DataType> => DataType::List { element_type: Box::new(e)},
     "Map" "of" <k: DataType> "to" <v: DataType> => DataType::Map { key_type: Box::new(k), value_type: Box::new(v)},
-    "Fn" "(" <params:CommaSeparated<DataType>> ")" ":" <ret:DataType> => DataType::Fn { params, return_type: Box::new(ret) },
+    "Fn" "(" <params:CommaSeparated<FnTypeParameter>> ")" ":" <ret:DataType> => DataType::Fn { params, return_type: Box::new(ret) },
     <i:ident> => DataType::TypeRef(i), // Custom type reference
 };
+
+FnTypeParameter: FnTypeParam = <l:@L> <name:ident> ":" <data_type:DataType> <r:@R> => FnTypeParam { name, data_type, span: Span(l, r) };
 
 CommaSeparated<T>: Vec<T> = {
     <v:(<T> ",")*> <e:T?> => match e {
@@ -334,6 +349,7 @@ TypeName: String = {
     "Flt" => "Flt".to_string(),
     "Bool" => "Bool".to_string(),
     "List" => "List".to_string(),
+    "Set" => "Set".to_string(),
     "Map" => "Map".to_string(),
     "Range" => "Range".to_string(),
     <i:ident> => i,

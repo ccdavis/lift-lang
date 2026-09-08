@@ -1,0 +1,27 @@
+type Result = enum(Ok(value: Int), Error(message: Str));
+type MaybeResult = enum(Some(value: Result), None());
+type ResultAlias = Result;
+
+function describe(result: Result): Str {
+    match result {
+        Ok(value) => 'ok',
+        Error(message) => message
+    }
+};
+
+function Result.is_ok(): Bool {
+    match self { Ok(value) => true, Error(message) => false }
+};
+
+let ok = Result.Ok(value: 42);
+let error = Result.Error(message: 'broken');
+let nested = MaybeResult.Some(value: ok);
+let alias: ResultAlias = ResultAlias.Ok(value: 42);
+output(match ok { Ok(n) => n + 1, Error(message) => 0 });
+output(describe(result: ok), describe(result: error));
+output(match nested {
+    Some(result) => match result { Ok(n) => n, Error(message) => 0 },
+    None() => -1
+});
+output(ok = Result.Ok(value: 42), ok <> error);
+output(ok.is_ok(), error.is_ok(), alias = ok)

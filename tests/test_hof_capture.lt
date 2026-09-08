@@ -5,33 +5,33 @@
 // Fix: closure record (LiftClosure) carries fn_ptr + captures; indirect
 // calls go through a per-lambda thunk that loads captures from the closure.
 
-function apply(f: Fn(Int): Int, x: Int): Int {
-    f(n: x)
+function apply(f: Fn(value: Int): Int, x: Int): Int {
+    f(value: x)
 };
 
-function apply2(f: Fn(Int): Int, x: Int): Int {
-    let mid = f(n: x);
-    f(n: mid)
+function apply2(f: Fn(value: Int): Int, x: Int): Int {
+    let mid = f(value: x);
+    f(value: mid)
 };
 
 let bias = 100;
-output(apply(f: Lambda (n: Int): Int { n + bias }, x: 5));
-output(apply(f: Lambda (n: Int): Int { n * bias }, x: 3));
+output(apply(f: Lambda (value: Int): Int { value + bias }, x: 5));
+output(apply(f: Lambda (value: Int): Int { value * bias }, x: 3));
 
 let scale = 2;
-output(apply2(f: Lambda (n: Int): Int { n * scale + bias }, x: 4));
+output(apply2(f: Lambda (value: Int): Int { value * scale + bias }, x: 4));
 
 // Multiple captures
 let a = 10;
 let b = 7;
-output(apply(f: Lambda (n: Int): Int { n + a + b }, x: 1));
+output(apply(f: Lambda (value: Int): Int { value + a + b }, x: 1));
 
 // Heap (Str) capture
 let prefix = 'hi: ';
-function applyS(f: Fn(Str): Str, s: Str): Str {
-    f(n: s)
+function applyS(f: Fn(value: Str): Str, s: Str): Str {
+    f(value: s)
 };
-output(applyS(f: Lambda (s: Str): Str { prefix + s }, s: 'world'));
+output(applyS(f: Lambda (value: Str): Str { prefix + value }, s: 'world'));
 
 // Closure stored in a let then called
 let bump = Lambda (n: Int): Int { n + bias };

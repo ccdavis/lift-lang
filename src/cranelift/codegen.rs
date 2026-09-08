@@ -51,6 +51,7 @@ use std::collections::HashMap;
 /// A parameter of a compiled function.
 #[derive(Clone, Debug)]
 pub(super) struct FnParam {
+    pub name: String,
     pub index: (usize, usize),
     /// Resolved type.
     pub ty: DataType,
@@ -93,7 +94,15 @@ impl FnInfo {
     /// The `Fn(...)` type of a closure over this function.
     pub fn fn_type(&self) -> DataType {
         DataType::Fn {
-            params: self.params.iter().map(|p| p.ty.clone()).collect(),
+            params: self
+                .params
+                .iter()
+                .map(|p| crate::syntax::FnTypeParam {
+                    name: p.name.clone(),
+                    data_type: p.ty.clone(),
+                    span: crate::syntax::Span::NONE,
+                })
+                .collect(),
             return_type: Box::new(self.ret.clone()),
         }
     }
@@ -284,6 +293,7 @@ impl<'a, 'b, M: Module> FnCtx<'a, 'b, M> {
         span: Span,
     ) -> Result<DataType, CompileError> {
         resolve_type(ty, self.symbols, scope)
+            .map(crate::semantic::set_checking::erase_constraints)
             .map_err(|e| CompileError::codegen(&format!("cannot resolve type {ty}: {e}"), span))
     }
 
@@ -418,7 +428,8 @@ impl<'a, 'b, M: Module> FnCtx<'a, 'b, M> {
             DataType::List { .. } => (Rt::ListRetain, Rt::ListRelease),
             DataType::Map { .. } => (Rt::MapRetain, Rt::MapRelease),
             DataType::Range => (Rt::RangeRetain, Rt::RangeRelease),
-            DataType::Struct(_) => (Rt::StructRetain, Rt::StructRelease),
+            DataType::Set { .. } => (Rt::SetRetain, Rt::SetRelease),
+            DataType::Struct(_) | DataType::Enum(_) => (Rt::StructRetain, Rt::StructRelease),
             DataType::Fn { .. } => (Rt::ClosureRetain, Rt::ClosureRelease),
             _ => return None,
         })
@@ -605,6 +616,14 @@ impl<'a, 'b, M: Module> FnCtx<'a, 'b, M> {
                 ..
             } => self.compile_if(cond, then, final_else, span),
             Expr::While { cond, body, .. } => self.compile_while(cond, body),
+            Expr::For {
+                source,
+                body,
+                index,
+                element_type,
+                span,
+                ..
+            } => self.compile_for(source, body, *index, element_type, *span),
             Expr::Let {
                 index,
                 data_type,
@@ -637,6 +656,13 @@ impl<'a, 'b, M: Module> FnCtx<'a, 'b, M> {
             Expr::StructLiteral {
                 type_name, fields, ..
             } => self.compile_struct_literal(type_name, fields, span),
+            Expr::EnumLiteral {
+                type_name,
+                variant_name,
+                fields,
+                ..
+            } => self.compile_enum_literal(type_name, variant_name, fields, span),
+            Expr::Match { value, arms, .. } => self.compile_match(value, arms, span),
             Expr::FieldAccess {
                 expr, field_name, ..
             } => self.compile_field_access(expr, field_name, span),

@@ -85,6 +85,51 @@ impl std::fmt::Display for ParseUserError {
 }
 
 impl Expr {
+    /// General call targets lower to an expression block with a hygienic
+    /// binding. The callee is evaluated once, before arguments.
+    pub fn call_expression(target: Expr, args: Vec<KeywordArg>, span: Span) -> Expr {
+        if let Expr::Variable { name, .. } = target {
+            return Expr::Call {
+                fn_name: name,
+                index: (0, 0),
+                args,
+                span,
+            };
+        }
+        if let Expr::FieldAccess {
+            expr, field_name, ..
+        } = target
+        {
+            return Expr::MethodCall {
+                receiver: expr,
+                method_name: field_name,
+                fn_index: (0, 0),
+                args,
+                span,
+            };
+        }
+        let name = "@callee".to_string();
+        Expr::Block {
+            environment: 0,
+            span,
+            body: vec![
+                Expr::Let {
+                    var_name: name.clone(),
+                    index: (0, 0),
+                    data_type: DataType::Unsolved,
+                    value: Box::new(target),
+                    mutable: false,
+                    span,
+                },
+                Expr::Call {
+                    fn_name: name,
+                    index: (0, 0),
+                    args,
+                    span,
+                },
+            ],
+        }
+    }
     /// A literal with no source location: for values the interpreter produces
     /// at run time, and for ASTs built by hand in tests. Parsed literals get
     /// their span from the grammar instead.
@@ -109,6 +154,8 @@ impl Expr {
             | Expr::MapLiteral { span, .. }
             | Expr::ListLiteral { span, .. }
             | Expr::StructLiteral { span, .. }
+            | Expr::EnumLiteral { span, .. }
+            | Expr::Match { span, .. }
             | Expr::FieldAccess { span, .. }
             | Expr::FieldAssign { span, .. }
             | Expr::BinaryExpr { span, .. }
@@ -123,6 +170,7 @@ impl Expr {
             | Expr::DefineType { span, .. }
             | Expr::If { span, .. }
             | Expr::While { span, .. }
+            | Expr::For { span, .. }
             | Expr::Index { span, .. }
             | Expr::Len { span, .. } => *span,
             Expr::Unit => Span::NONE,
@@ -145,6 +193,11 @@ impl Expr {
             Expr::ListLiteral { data, .. } => data.iter().for_each(f),
             Expr::MapLiteral { data, .. } => data.iter().for_each(|(_, v)| f(v)),
             Expr::StructLiteral { fields, .. } => fields.iter().for_each(|(_, v)| f(v)),
+            Expr::EnumLiteral { fields, .. } => fields.iter().for_each(|(_, v)| f(v)),
+            Expr::Match { value, arms, .. } => {
+                f(value);
+                arms.iter().for_each(|arm| f(&arm.body));
+            }
             Expr::FieldAccess { expr, .. }
             | Expr::UnaryExpr { expr, .. }
             | Expr::Len { expr, .. }
@@ -179,6 +232,10 @@ impl Expr {
                 f(cond);
                 f(body);
             }
+            Expr::For { source, body, .. } => {
+                f(source);
+                f(body);
+            }
             Expr::Index { expr, index, .. } => {
                 f(expr);
                 f(index);
@@ -205,6 +262,13 @@ pub enum Operator {
     Or,
     Not,
     Range,
+    Union,
+    Intersection,
+    Difference,
+    In,
+    NotIn,
+    Subset,
+    ToSet,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -218,10 +282,17 @@ pub struct Param {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DataType {
+    Set {
+        element_type: Box<DataType>,
+    },
+    /// Unresolved static domain expression in a type declaration.
+    IntConstraint(Box<Expr>),
+    /// Checked subset of Int; erased to Int only at the backend boundary.
+    IntSubset(crate::sets::IntSet),
     Unsolved,
     /// The unit type (no useful value): the type of `if` without `else`,
     /// `while`, `output`, assignment and definitions, and the return type of
-    /// functions that return nothing (`Fn(Int): Unit`).
+    /// functions that return nothing (`Fn(value: Int): Unit`).
     Unit,
     /// The type of a range value such as `1..10`.
     Range,
@@ -241,14 +312,16 @@ pub enum DataType {
     /// and `Expr` to 144 B (vs 32/112 before), and the interpreter — which
     /// clones `Expr` constantly — got ~40% slower on heavy workloads.
     Struct(Box<StructDef>),
+    /// A nominal sum type. Each variant may carry named payload fields.
+    Enum(Box<EnumDef>),
     TypeRef(String), // Reference to a user-defined type
-    /// Function type: `Fn(ParamTypes): ReturnType`. The carrier for
+    /// Function type: `Fn(label: ParamType): ReturnType`. The carrier for
     /// higher-order functions — variables and parameters of this type hold a
     /// lambda value (function pointer at runtime). Boxed via Vec/Box so the
     /// variant stays small (16 bytes) and doesn't bloat the enum like Struct
     /// previously did.
     Fn {
-        params: Vec<DataType>,
+        params: Vec<FnTypeParam>,
         return_type: Box<DataType>,
     },
 }
@@ -259,12 +332,46 @@ pub struct StructDef {
     pub fields: Vec<Param>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnumDef {
+    pub name: String,
+    pub variants: Vec<VariantDef>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VariantDef {
+    pub name: String,
+    pub fields: Vec<Param>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatchArm {
+    pub variant_name: String,
+    pub bindings: Vec<String>,
+    pub indexes: Vec<(usize, usize)>,
+    pub body: Expr,
+    pub environment: usize,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FnTypeParam {
+    pub name: String,
+    pub data_type: DataType,
+    pub span: Span,
+}
+
 /// Renders a type the way it is written in Lift source: `Int`, `List of Str`,
-/// `Map of Str to Int`, `Fn(Int, Str): Bool`, `Range`, `Unit`; an alias or a
+/// `Map of Str to Int`, `Fn(left: Int, right: Str): Bool`, `Range`, `Unit`;
+/// an alias or a
 /// struct by its name. This is the form every user-facing message uses.
 impl std::fmt::Display for DataType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            DataType::Set { element_type } => write!(f, "Set of {element_type}"),
+            DataType::IntConstraint(_) => write!(f, "Int in (static set)"),
+            DataType::IntSubset(s) => write!(f, "Int in ({s})"),
             DataType::Unsolved => write!(f, "?"),
             DataType::Unit => write!(f, "Unit"),
             DataType::Range => write!(f, "Range"),
@@ -278,6 +385,7 @@ impl std::fmt::Display for DataType {
                 value_type,
             } => write!(f, "Map of {key_type} to {value_type}"),
             DataType::Struct(def) => write!(f, "{}", def.name),
+            DataType::Enum(def) => write!(f, "{}", def.name),
             DataType::TypeRef(name) => write!(f, "{name}"),
             DataType::Fn {
                 params,
@@ -288,7 +396,7 @@ impl std::fmt::Display for DataType {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write!(f, "{p}")?;
+                    write!(f, "{}: {}", p.name, p.data_type)?;
                 }
                 write!(f, "): {return_type}")
             }
@@ -451,12 +559,17 @@ pub enum BuiltinMethod {
     ListReverse,
     ListJoin,
     ListIsEmpty,
+    ListAppend,
+    ListConcat,
+    ListUpdated,
 
     // Map methods (4)
     MapKeys,
     MapValues,
     MapContainsKey,
     MapIsEmpty,
+    MapWith,
+    MapWithout,
 }
 
 impl BuiltinMethod {
@@ -485,11 +598,16 @@ impl BuiltinMethod {
         ("List", "reverse", BuiltinMethod::ListReverse),
         ("List", "join", BuiltinMethod::ListJoin),
         ("List", "is_empty", BuiltinMethod::ListIsEmpty),
+        ("List", "append", BuiltinMethod::ListAppend),
+        ("List", "concat", BuiltinMethod::ListConcat),
+        ("List", "updated", BuiltinMethod::ListUpdated),
         // Map methods
         ("Map", "keys", BuiltinMethod::MapKeys),
         ("Map", "values", BuiltinMethod::MapValues),
         ("Map", "contains_key", BuiltinMethod::MapContainsKey),
         ("Map", "is_empty", BuiltinMethod::MapIsEmpty),
+        ("Map", "with", BuiltinMethod::MapWith),
+        ("Map", "without", BuiltinMethod::MapWithout),
     ];
 
     /// Create a BuiltinMethod from type and method names
@@ -526,10 +644,15 @@ impl BuiltinMethod {
             BuiltinMethod::ListReverse => ("List", "reverse"),
             BuiltinMethod::ListJoin => ("List", "join"),
             BuiltinMethod::ListIsEmpty => ("List", "is_empty"),
+            BuiltinMethod::ListAppend => ("List", "append"),
+            BuiltinMethod::ListConcat => ("List", "concat"),
+            BuiltinMethod::ListUpdated => ("List", "updated"),
             BuiltinMethod::MapKeys => ("Map", "keys"),
             BuiltinMethod::MapValues => ("Map", "values"),
             BuiltinMethod::MapContainsKey => ("Map", "contains_key"),
             BuiltinMethod::MapIsEmpty => ("Map", "is_empty"),
+            BuiltinMethod::MapWith => ("Map", "with"),
+            BuiltinMethod::MapWithout => ("Map", "without"),
         }
     }
 }
@@ -545,6 +668,25 @@ pub struct Function {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
+    EnumLiteral {
+        type_name: String,
+        variant_name: String,
+        fields: Vec<(String, Expr)>,
+        span: Span,
+    },
+    Match {
+        value: Box<Expr>,
+        arms: Vec<MatchArm>,
+        span: Span,
+    },
+    For {
+        name: String,
+        source: Box<Expr>,
+        body: Box<Expr>,
+        index: (usize, usize),
+        element_type: DataType,
+        span: Span,
+    },
     Program {
         body: Vec<Expr>,
         environment: usize,
@@ -715,6 +857,21 @@ impl std::fmt::Display for Expr {
                 }
                 write!(f, " }}")
             }
+            Expr::EnumLiteral {
+                type_name,
+                variant_name,
+                fields,
+                ..
+            } => {
+                write!(f, "{type_name}.{variant_name}(")?;
+                for (i, (name, value)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{name}: {value}")?;
+                }
+                write!(f, ")")
+            }
             Expr::FieldAccess {
                 expr, field_name, ..
             } => {
@@ -826,7 +983,7 @@ mod builtin_table_tests {
     #[test]
     fn builtin_table_is_complete() {
         // Bump this when adding a built-in method (and add it to `ALL`).
-        const EXPECTED: usize = 21;
+        const EXPECTED: usize = 26;
         assert_eq!(
             BuiltinMethod::ALL.len(),
             EXPECTED,

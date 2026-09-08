@@ -247,9 +247,11 @@ impl<M: Module> CodeGenerator<'_, M> {
         symbols: &SymbolTable,
     ) -> Result<FnInfo, CompileError> {
         let resolve = |ty: &DataType, scope: usize| {
-            resolve_type(ty, symbols, scope).map_err(|e| {
-                CompileError::codegen(&format!("in function '{}': {e}", def.name), def.span)
-            })
+            resolve_type(ty, symbols, scope)
+                .map(crate::semantic::set_checking::erase_constraints)
+                .map_err(|e| {
+                    CompileError::codegen(&format!("in function '{}': {e}", def.name), def.span)
+                })
         };
         let params = def
             .function
@@ -257,6 +259,7 @@ impl<M: Module> CodeGenerator<'_, M> {
             .iter()
             .map(|p| {
                 Ok(FnParam {
+                    name: p.name.clone(),
                     index: p.index,
                     ty: resolve(&p.data_type, def.env)?,
                     copy: p.copy,
@@ -479,7 +482,7 @@ impl<'a, M: Module> FnCtx<'a, '_, M> {
     }
 
     /// `f(a: x, b: y)` — a call to a declared function or method (UFCS when
-    /// an argument is named `self`), or a positional call through an
+    /// an argument is named `self`), or a labeled call through an
     /// `Fn`-typed variable.
     pub(super) fn compile_call(
         &mut self,
@@ -587,7 +590,7 @@ impl<'a, M: Module> FnCtx<'a, '_, M> {
         self.value_of(&captured, span, "capture")
     }
 
-    /// A positional call through the closure held by variable `index`.
+    /// A labeled call through the closure held by variable `index`.
     fn compile_indirect_call(
         &mut self,
         fn_name: &str,
@@ -619,11 +622,22 @@ impl<'a, M: Module> FnCtx<'a, '_, M> {
         let closure_ptr = self.value_of(&closure, span, "callee")?;
         let evaluated: Vec<Operand> = self.compile_args(args)?.into_iter().flatten().collect();
         let mut call_args = vec![closure_ptr];
-        for operand in &evaluated {
+        for param in &params {
+            let position = args
+                .iter()
+                .position(|arg| arg.name == param.name)
+                .ok_or_else(|| {
+                    CompileError::codegen(
+                        &format!("missing argument '{}' for '{fn_name}'", param.name),
+                        span,
+                    )
+                })?;
+            let operand = &evaluated[position];
             call_args.push(self.value_of(operand, span, "argument")?);
         }
         let fn_ptr = self.call_rt_value(Rt::ClosureGetFn, &[closure_ptr], span)?;
-        let sig = fn_value_signature(&*self.module, &params, &return_type, span)?;
+        let param_types: Vec<DataType> = params.iter().map(|p| p.data_type.clone()).collect();
+        let sig = fn_value_signature(&*self.module, &param_types, &return_type, span)?;
         let sig_ref = self.builder.import_signature(sig);
         let call = self
             .builder

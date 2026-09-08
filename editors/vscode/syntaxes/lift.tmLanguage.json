@@ -41,15 +41,15 @@
       "patterns": [
         {
           "name": "keyword.control.lift",
-          "match": "\\b(if|else|while)\\b"
+          "match": "\\b(if|else|while|for|match)\\b"
         },
         {
           "name": "keyword.declaration.lift",
-          "match": "\\b(let|var|function|Lambda|type|struct|cpy)\\b"
+          "match": "\\b(let|var|function|Lambda|type|struct|enum|cpy)\\b"
         },
         {
           "name": "keyword.operator.word.lift",
-          "match": "\\b(and|or|not|of|to)\\b"
+          "match": "\\b(and|or|not|of|to|in|set|union|intersection|difference|subset)\\b"
         },
         {
           "name": "support.function.builtin.lift",
@@ -59,7 +59,7 @@
     },
     "types": {
       "name": "support.type.lift",
-      "match": "\\b(Int|Flt|Str|Bool|Unit|Range|List|Map|Fn)\\b"
+      "match": "\\b(Int|Flt|Str|Bool|Unit|Range|List|Map|Set|Fn)\\b"
     },
     "constants": {
       "name": "constant.language.lift",

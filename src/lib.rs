@@ -8,6 +8,7 @@ pub mod compiler;
 pub mod cranelift;
 pub mod runtime;
 pub mod semantic; // New modular semantic analysis
+pub mod sets;
 pub mod symboltable;
 pub mod syntax;
 pub mod value;

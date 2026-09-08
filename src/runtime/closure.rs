@@ -3,7 +3,8 @@
 //! carry the variables they captured in their defining scope through to the
 //! indirect call site.
 //!
-//! Calling convention for a closure value `c` of source type `Fn(A, B): R`:
+//! Calling convention for a closure value `c` of source type
+//! `Fn(a: A, b: B): R`:
 //!
 //! 1. Load `c.fn_ptr` (a pointer to a per-lambda thunk) via
 //!    `lift_closure_get_fn`.

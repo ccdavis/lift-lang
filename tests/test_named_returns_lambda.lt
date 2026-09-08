@@ -3,12 +3,12 @@
 // compile because anonymous lambdas were declared AFTER named functions.
 // Two-phase declare-then-compile fixes that.
 
-function apply(x: Int, f: Fn(Int): Int): Int {
-    f(n: x)
+function apply(x: Int, f: Fn(value: Int): Int): Int {
+    f(value: x)
 };
 
 function uses_lambda(x: Int): Int {
-    apply(x: x, f: Lambda (n: Int): Int { n + 1 })
+    apply(x: x, f: Lambda (value: Int): Int { value + 1 })
 };
 
 output(uses_lambda(x: 5));
